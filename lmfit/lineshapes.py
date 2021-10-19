@@ -1,26 +1,44 @@
-"""Basic model line shapes and distribution functions."""
+"""Basic model lineshapes and distribution functions."""
 
-import warnings
-
-from numpy import (arctan, cos, exp, finfo, float64, isnan, log, pi, real, sin,
-                   sqrt, where)
+from numpy import (arctan, copysign, cos, exp, isclose, isnan, log, pi, real,
+                   sin, sqrt, where)
 from scipy.special import erf, erfc
 from scipy.special import gamma as gamfcn
 from scipy.special import wofz
 
 log2 = log(2)
 s2pi = sqrt(2*pi)
-spi = sqrt(pi)
 s2 = sqrt(2.0)
-tiny = finfo(float64).eps
+# tiny had been numpy.finfo(numpy.float64).eps ~=2.2e16.
+# here, we explicitly set it to 1.e-15 == numpy.finfo(numpy.float64).resolution
+tiny = 1.0e-15
 
 functions = ('gaussian', 'gaussian2d', 'lorentzian', 'voigt', 'pvoigt',
              'moffat', 'pearson7', 'breit_wigner', 'damped_oscillator',
              'dho', 'logistic', 'lognormal', 'students_t', 'expgaussian',
-             'doniach', 'donaich', 'skewed_gaussian', 'skewed_voigt',
+             'doniach', 'skewed_gaussian', 'skewed_voigt',
              'thermal_distribution', 'step', 'rectangle', 'exponential',
              'powerlaw', 'linear', 'parabolic', 'sine', 'expsine',
              'split_lorentzian')
+
+
+def not_zero(value):
+    """Return value with a minimal absolute size of tiny, preserving the sign.
+
+    This is a helper function to prevent ZeroDivisionError's.
+
+    Parameters
+    ----------
+    value : scalar
+        Value to be ensured not to be zero.
+
+    Returns
+    -------
+    scalar
+        Value ensured not to be zero.
+
+    """
+    return float(copysign(max(tiny, abs(value)), value))
 
 
 def gaussian(x, amplitude=1.0, center=0.0, sigma=1.0):
@@ -167,7 +185,7 @@ def damped_oscillator(x, amplitude=1.0, center=1., sigma=0.1):
     return amplitude/sqrt((1.0 - (x/center)**2)**2 + (2*sigma*x/center)**2)
 
 
-def dho(x, amplitude=1., center=0., sigma=1., gamma=1.0):
+def dho(x, amplitude=1., center=1., sigma=1., gamma=1.0):
     """Return a Damped Harmonic Oscillator.
 
     Similar to the version from PAN:
@@ -180,16 +198,19 @@ def dho(x, amplitude=1., center=0., sigma=1., gamma=1.0):
         ``lp(x, center, sigma) = 1.0 / ((x+center)**2 + sigma**2)``
 
     """
+    factor = amplitude * sigma / pi
     bose = (1.0 - exp(-x/max(tiny, gamma)))
     if isinstance(bose, (int, float)):
-        bose = max(tiny, bose)
+        bose = not_zero(bose)
     else:
         bose[where(isnan(bose))] = tiny
-        bose[where(bose <= tiny)] = tiny
+        bose[where(abs(bose) <= tiny)] = tiny
 
     lm = 1.0/((x-center)**2 + sigma**2)
     lp = 1.0/((x+center)**2 + sigma**2)
-    return amplitude*sigma/pi*(lm - lp)/bose
+    return factor * where(isclose(x, 0.0),
+                          4*gamma*center/(center**2+sigma**2)**2,
+                          (lm - lp)/bose)
 
 
 def logistic(x, amplitude=1., center=0., sigma=1.):
@@ -266,20 +287,6 @@ def doniach(x, amplitude=1.0, center=0, sigma=1.0, gamma=0.0):
     gm1 = (1.0 - gamma)
     scale = amplitude/max(tiny, (sigma**gm1))
     return scale*cos(pi*gamma/2 + gm1*arctan(arg))/(1 + arg**2)**(gm1/2)
-
-
-def donaich(x, amplitude=1.0, center=0, sigma=1.0, gamma=0.0):
-    """Return a Doniach Sunjic asymmetric lineshape.
-
-    Function added here for backwards-compatibility, will emit a
-    `FutureWarning` when used.
-
-    """
-    msg = ('Please correct the name of your lineshape function: donaich --> '
-           'doniach. The incorrect spelling will be removed in a later '
-           'release.')
-    warnings.warn(FutureWarning(msg))
-    return doniach(x, amplitude, center, sigma, gamma)
 
 
 def skewed_gaussian(x, amplitude=1.0, center=0.0, sigma=1.0, gamma=0.0):
@@ -376,11 +383,11 @@ def thermal_distribution(x, amplitude=1.0, center=0.0, kt=1.0, form='bose'):
     elif form.startswith('fermi'):
         offset = 1
     else:
-        msg = "Invalid value ('%s') for argument 'form'; should be one of %s."\
-              % (form, "'maxwell', 'fermi', or 'bose'")
+        msg = (f"Invalid value ('{form}') for argument 'form'; should be one "
+               "of 'maxwell', 'fermi', or 'bose'.")
         raise ValueError(msg)
 
-    return real(1/(amplitude*exp((x - center)/kt) + offset + tiny*1j))
+    return real(1/(amplitude*exp((x - center)/not_zero(kt)) + offset + tiny*1j))
 
 
 def step(x, amplitude=1.0, center=0.0, sigma=1.0, form='linear'):
@@ -409,8 +416,8 @@ def step(x, amplitude=1.0, center=0.0, sigma=1.0, form='linear'):
         out[where(out < 0)] = 0.0
         out[where(out > 1)] = 1.0
     else:
-        msg = "Invalid value ('%s') for argument 'form'; should be one of %s."\
-               % (form, "'erf', 'logistic', 'atan', 'arctan', or 'linear'")
+        msg = (f"Invalid value ('{form}') for argument 'form'; should be one "
+               "of 'erf', 'logistic', 'atan', 'arctan', or 'linear'.")
         raise ValueError(msg)
 
     return amplitude*out
@@ -451,8 +458,8 @@ def rectangle(x, amplitude=1.0, center1=0.0, sigma1=1.0,
         arg2[where(arg2 < -1)] = -1.0
         out = arg1 + arg2
     else:
-        msg = "Invalid value ('%s') for argument 'form'; should be one of %s."\
-               % (form, "'erf', 'logistic', 'atan', 'arctan', or 'linear'")
+        msg = (f"Invalid value ('{form}') for argument 'form'; should be one "
+               "of 'erf', 'logistic', 'atan', 'arctan', or 'linear'.")
         raise ValueError(msg)
 
     return amplitude*out
@@ -464,7 +471,7 @@ def exponential(x, amplitude=1, decay=1):
     exponential(x, amplitude, decay) = amplitude * exp(-x/decay)
 
     """
-    decay = max(tiny, decay)
+    decay = not_zero(decay)
     return amplitude * exp(-x/decay)
 
 
@@ -480,7 +487,7 @@ def powerlaw(x, amplitude=1, exponent=1.0):
 def linear(x, slope=1.0, intercept=0.0):
     """Return a linear function.
 
-    linear(x, slope, interceps) = slope * x + intercept
+    linear(x, slope, intercept) = slope * x + intercept
 
     """
     return slope * x + intercept

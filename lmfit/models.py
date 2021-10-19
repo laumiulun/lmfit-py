@@ -1,6 +1,5 @@
 """Module containing built-in fitting models."""
 
-import warnings
 import time
 
 from asteval import Interpreter, get_ast_names
@@ -10,12 +9,12 @@ from . import lineshapes
 from .lineshapes import (breit_wigner, damped_oscillator, dho, doniach,
                          expgaussian, exponential, gaussian, gaussian2d,
                          linear, lognormal, lorentzian, moffat, parabolic,
-                         pearson7, powerlaw, pvoigt, rectangle,
+                         pearson7, powerlaw, pvoigt, rectangle, sine,
                          skewed_gaussian, skewed_voigt, split_lorentzian, step,
-                         students_t, thermal_distribution, voigt)
+                         students_t, thermal_distribution, tiny, voigt)
 from .model import Model
 
-tiny = np.finfo(np.float).eps
+tau = 2.0 * np.pi
 
 
 class DimensionalError(Exception):
@@ -42,9 +41,6 @@ def height_expr(model):
 
 def guess_from_peak(model, y, x, negative, ampscale=1.0, sigscale=1.0):
     """Estimate starting values from 1D peak data and create Parameters."""
-    if x is None:
-        return 1.0, 0.0, 1.0
-
     sort_increasing = np.argsort(x)
     x = x[sort_increasing]
     y = y[sort_increasing]
@@ -68,18 +64,15 @@ def guess_from_peak(model, y, x, negative, ampscale=1.0, sigscale=1.0):
     sig = sig*sigscale
 
     pars = model.make_params(amplitude=amp, center=cen, sigma=sig)
-    pars['%ssigma' % model.prefix].set(min=0.0)
+    pars[f'{model.prefix}sigma'].set(min=0.0)
     return pars
 
 
 def guess_from_peak2d(model, z, x, y, negative):
     """Estimate starting values from 2D peak data and create Parameters."""
-    if x is None or y is None:
-        return 1.0, 0.0, 0.0, 1.0, 1.0
-
     maxx, minx = max(x), min(x)
     maxy, miny = max(y), min(y)
-    maxz, minz = max(z), min(x)
+    maxz, minz = max(z), min(z)
 
     centerx = x[np.argmax(z)]
     centery = y[np.argmax(z)]
@@ -96,15 +89,15 @@ def guess_from_peak2d(model, z, x, y, negative):
 
     pars = model.make_params(amplitude=amp, centerx=centerx, centery=centery,
                              sigmax=sigmax, sigmay=sigmay)
-    pars['%ssigmax' % model.prefix].set(min=0.0)
-    pars['%ssigmay' % model.prefix].set(min=0.0)
+    pars[f'{model.prefix}sigmax'].set(min=0.0)
+    pars[f'{model.prefix}sigmay'].set(min=0.0)
     return pars
 
 
 def update_param_vals(pars, prefix, **kwargs):
     """Update parameter values with keyword arguments."""
     for key, val in kwargs.items():
-        pname = "%s%s" % (prefix, key)
+        pname = f"{prefix}{key}"
         if pname in pars:
             pars[pname].value = val
     pars.update_constraints()
@@ -141,7 +134,9 @@ COMMON_GUESS_DOC = """Guess starting values for the parameters of a model.
     Parameters
     ----------
     data : array_like
-        Array of data to use to guess parameter values.
+        Array of data (i.e., y-values) to use to guess parameter values.
+    x : array_like
+        Array of values for the independent variable (i.e., x-values).
     **kws : optional
         Additional keyword arguments, passed to model function.
 
@@ -150,9 +145,10 @@ COMMON_GUESS_DOC = """Guess starting values for the parameters of a model.
     params : Parameters
         Initial, guessed values for the parameters of a Model.
 
-    """
+    .. versionchanged:: 1.0.3
+       Argument ``x`` is now explicitly required to estimate starting values.
 
-COMMON_DOC = COMMON_INIT_DOC
+    """
 
 
 class ConstantModel(Model):
@@ -174,11 +170,11 @@ class ConstantModel(Model):
             return c
         super().__init__(constant, **kwargs)
 
-    def guess(self, data, **kwargs):
+    def guess(self, data, x=None, **kwargs):
         """Estimate initial model parameter values from data."""
         pars = self.make_params()
 
-        pars['%sc' % self.prefix].set(value=data.mean())
+        pars[f'{self.prefix}c'].set(value=data.mean())
         return update_param_vals(pars, self.prefix, **kwargs)
 
     __init__.__doc__ = COMMON_INIT_DOC
@@ -204,11 +200,11 @@ class ComplexConstantModel(Model):
             return re + 1j*im
         super().__init__(constant, **kwargs)
 
-    def guess(self, data, **kwargs):
+    def guess(self, data, x=None, **kwargs):
         """Estimate initial model parameter values from data."""
         pars = self.make_params()
-        pars['%sre' % self.prefix].set(value=data.real.mean())
-        pars['%sim' % self.prefix].set(value=data.imag.mean())
+        pars[f'{self.prefix}re'].set(value=data.real.mean())
+        pars[f'{self.prefix}im'].set(value=data.imag.mean())
         return update_param_vals(pars, self.prefix, **kwargs)
 
     __init__.__doc__ = COMMON_INIT_DOC
@@ -234,11 +230,9 @@ class LinearModel(Model):
                        'independent_vars': independent_vars})
         super().__init__(linear, **kwargs)
 
-    def guess(self, data, x=None, **kwargs):
+    def guess(self, data, x, **kwargs):
         """Estimate initial model parameter values from data."""
-        sval, oval = 0., 0.
-        if x is not None:
-            sval, oval = np.polyfit(x, data, 1)
+        sval, oval = np.polyfit(x, data, 1)
         pars = self.make_params(intercept=oval, slope=sval)
         return update_param_vals(pars, self.prefix, **kwargs)
 
@@ -263,11 +257,9 @@ class QuadraticModel(Model):
                        'independent_vars': independent_vars})
         super().__init__(parabolic, **kwargs)
 
-    def guess(self, data, x=None, **kwargs):
+    def guess(self, data, x, **kwargs):
         """Estimate initial model parameter values from data."""
-        a, b, c = 0., 0., 0.
-        if x is not None:
-            a, b, c = np.polyfit(x, data, 2)
+        a, b, c = np.polyfit(x, data, 2)
         pars = self.make_params(a=a, b=b, c=c)
         return update_param_vals(pars, self.prefix, **kwargs)
 
@@ -292,17 +284,21 @@ class PolynomialModel(Model):
     """
 
     MAX_DEGREE = 7
-    DEGREE_ERR = "degree must be an integer less than %d."
+    DEGREE_ERR = f"degree must be an integer equal to or smaller than {MAX_DEGREE}."
 
-    def __init__(self, degree, independent_vars=['x'], prefix='',
+    valid_forms = (0, 1, 2, 3, 4, 5, 6, 7)
+
+    def __init__(self, degree=7, independent_vars=['x'], prefix='',
                  nan_policy='raise', **kwargs):
         kwargs.update({'prefix': prefix, 'nan_policy': nan_policy,
                        'independent_vars': independent_vars})
+        if 'form' in kwargs:
+            degree = int(kwargs.pop('form'))
         if not isinstance(degree, int) or degree > self.MAX_DEGREE:
-            raise TypeError(self.DEGREE_ERR % self.MAX_DEGREE)
+            raise TypeError(self.DEGREE_ERR)
 
         self.poly_degree = degree
-        pnames = ['c%i' % (i) for i in range(degree + 1)]
+        pnames = [f'c{i}' for i in range(degree + 1)]
         kwargs['param_names'] = pnames
 
         def polynomial(x, c0=0, c1=0, c2=0, c3=0, c4=0, c5=0, c6=0, c7=0):
@@ -310,13 +306,63 @@ class PolynomialModel(Model):
 
         super().__init__(polynomial, **kwargs)
 
-    def guess(self, data, x=None, **kwargs):
+    def guess(self, data, x, **kwargs):
         """Estimate initial model parameter values from data."""
         pars = self.make_params()
-        if x is not None:
-            out = np.polyfit(x, data, self.poly_degree)
-            for i, coef in enumerate(out[::-1]):
-                pars['%sc%i' % (self.prefix, i)].set(value=coef)
+        out = np.polyfit(x, data, self.poly_degree)
+        for i, coef in enumerate(out[::-1]):
+            pars[f'{self.prefix}c{i}'].set(value=coef)
+        return update_param_vals(pars, self.prefix, **kwargs)
+
+    __init__.__doc__ = COMMON_INIT_DOC
+    guess.__doc__ = COMMON_GUESS_DOC
+
+
+class SineModel(Model):
+    r"""A model based on a sinusoidal lineshape.
+
+    The model has three Parameters: `amplitude`, `frequency`, and `shift`.
+
+    .. math::
+
+        f(x; A, \phi, f) = A \sin (f x + \phi)
+
+    where the parameter `amplitude` corresponds to :math:`A`, `frequency` to
+    :math:`f`, and `shift` to :math:`\phi`. All are constrained to be
+    non-negative, and `shift` additionally to be smaller than :math:`2\pi`.
+
+    """
+
+    def __init__(self, independent_vars=['x'], prefix='', nan_policy='raise',
+                 **kwargs):
+        kwargs.update({'prefix': prefix, 'nan_policy': nan_policy,
+                       'independent_vars': independent_vars})
+        super().__init__(sine, **kwargs)
+        self._set_paramhints_prefix()
+
+    def _set_paramhints_prefix(self):
+        self.set_param_hint('amplitude', min=0)
+        self.set_param_hint('frequency', min=0)
+        self.set_param_hint('shift', min=-tau-1.e-5, max=tau+1.e-5)
+
+    def guess(self, data, x, **kwargs):
+        """Estimate initial model parameter values from the FFT of the data."""
+        data = data - data.mean()
+        # assume uniform spacing
+        frequencies = np.fft.fftfreq(len(x), abs(x[-1] - x[0]) / (len(x) - 1))
+        fft = abs(np.fft.fft(data))
+        argmax = abs(fft).argmax()
+        amplitude = 2.0 * fft[argmax] / len(fft)
+        frequency = tau * abs(frequencies[argmax])
+        # try shifts in the range [0, 2*pi) and take the one with best residual
+        shift_guesses = np.linspace(0, tau, 11, endpoint=False)
+        errors = [np.linalg.norm(self.eval(x=x, amplitude=amplitude,
+                                           frequency=frequency,
+                                           shift=shift_guess) - data)
+                  for shift_guess in shift_guesses]
+        shift = shift_guesses[np.argmin(errors)]
+        pars = self.make_params(amplitude=amplitude, frequency=frequency,
+                                shift=shift)
         return update_param_vals(pars, self.prefix, **kwargs)
 
     __init__.__doc__ = COMMON_INIT_DOC
@@ -359,7 +405,7 @@ class GaussianModel(Model):
         self.set_param_hint('fwhm', expr=fwhm_expr(self))
         self.set_param_hint('height', expr=height_expr(self))
 
-    def guess(self, data, x=None, negative=False, **kwargs):
+    def guess(self, data, x, negative=False, **kwargs):
         """Estimate initial model parameter values from data."""
         pars = guess_from_peak(self, data, x, negative)
         return update_param_vals(pars, self.prefix, **kwargs)
@@ -412,7 +458,7 @@ class Gaussian2dModel(Model):
         expr = fmt.format(tiny=tiny, factor=self.height_factor, prefix=self.prefix)
         self.set_param_hint('height', expr=expr)
 
-    def guess(self, data, x=None, y=None, negative=False, **kwargs):
+    def guess(self, data, x, y, negative=False, **kwargs):
         """Estimate initial model parameter values from data."""
         pars = guess_from_peak2d(self, data, x, y, negative)
         return update_param_vals(pars, self.prefix, **kwargs)
@@ -457,7 +503,7 @@ class LorentzianModel(Model):
         self.set_param_hint('fwhm', expr=fwhm_expr(self))
         self.set_param_hint('height', expr=height_expr(self))
 
-    def guess(self, data, x=None, negative=False, **kwargs):
+    def guess(self, data, x, negative=False, **kwargs):
         """Estimate initial model parameter values from data."""
         pars = guess_from_peak(self, data, x, negative, ampscale=1.25)
         return update_param_vals(pars, self.prefix, **kwargs)
@@ -513,11 +559,11 @@ class SplitLorentzianModel(Model):
         self.set_param_hint('fwhm', expr=fwhm_expr.format(pre=self.prefix))
         self.set_param_hint('height', expr=height_expr.format(np.pi, tiny, pre=self.prefix))
 
-    def guess(self, data, x=None, negative=False, **kwargs):
+    def guess(self, data, x, negative=False, **kwargs):
         """Estimate initial model parameter values from data."""
         pars = guess_from_peak(self, data, x, negative, ampscale=1.25)
-        sigma = pars['%ssigma' % self.prefix]
-        pars['%ssigma_r' % self.prefix].set(value=sigma.value, min=sigma.min, max=sigma.max)
+        sigma = pars[f'{self.prefix}sigma']
+        pars[f'{self.prefix}sigma_r'].set(value=sigma.value, min=sigma.min, max=sigma.max)
         return update_param_vals(pars, self.prefix, **kwargs)
 
     __init__.__doc__ = COMMON_INIT_DOC
@@ -568,7 +614,7 @@ class VoigtModel(Model):
 
     def _set_paramhints_prefix(self):
         self.set_param_hint('sigma', min=0)
-        self.set_param_hint('gamma', expr='%ssigma' % self.prefix)
+        self.set_param_hint('gamma', expr=f'{self.prefix}sigma')
 
         fexpr = ("1.0692*{pre:s}gamma+" +
                  "sqrt(0.8664*{pre:s}gamma**2+5.545083*{pre:s}sigma**2)")
@@ -578,7 +624,7 @@ class VoigtModel(Model):
         self.set_param_hint('fwhm', expr=fexpr.format(pre=self.prefix))
         self.set_param_hint('height', expr=hexpr.format(tiny, pre=self.prefix))
 
-    def guess(self, data, x=None, negative=False, **kwargs):
+    def guess(self, data, x, negative=False, **kwargs):
         """Estimate initial model parameter values from data."""
         pars = guess_from_peak(self, data, x, negative,
                                ampscale=1.5, sigscale=0.65)
@@ -634,10 +680,10 @@ class PseudoVoigtModel(Model):
                "max({0}, (pi*{prefix:s}sigma)))")
         self.set_param_hint('height', expr=fmt.format(tiny, prefix=self.prefix))
 
-    def guess(self, data, x=None, negative=False, **kwargs):
+    def guess(self, data, x, negative=False, **kwargs):
         """Estimate initial model parameter values from data."""
         pars = guess_from_peak(self, data, x, negative, ampscale=1.25)
-        pars['%sfraction' % self.prefix].set(value=0.5, min=0.0, max=1.0)
+        pars[f'{self.prefix}fraction'].set(value=0.5, min=0.0, max=1.0)
         return update_param_vals(pars, self.prefix, **kwargs)
 
     __init__.__doc__ = COMMON_INIT_DOC
@@ -677,10 +723,10 @@ class MoffatModel(Model):
     def _set_paramhints_prefix(self):
         self.set_param_hint('sigma', min=0)
         self.set_param_hint('beta')
-        self.set_param_hint('fwhm', expr="2*%ssigma*sqrt(2**(1.0/max(1e-3, %sbeta))-1)" % (self.prefix, self.prefix))
-        self.set_param_hint('height', expr="%samplitude" % self.prefix)
+        self.set_param_hint('fwhm', expr=f"2*{self.prefix}sigma*sqrt(2**(1.0/max(1e-3, {self.prefix}beta))-1)")
+        self.set_param_hint('height', expr=f"{self.prefix}amplitude")
 
-    def guess(self, data, x=None, negative=False, **kwargs):
+    def guess(self, data, x, negative=False, **kwargs):
         """Estimate initial model parameter values from data."""
         pars = guess_from_peak(self, data, x, negative, ampscale=0.5, sigscale=1.)
         return update_param_vals(pars, self.prefix, **kwargs)
@@ -728,10 +774,10 @@ class Pearson7Model(Model):
                "max({0}, (gamfcn(0.5)*gamfcn({prefix:s}expon-0.5)*{prefix:s}sigma))")
         self.set_param_hint('height', expr=fmt.format(tiny, prefix=self.prefix))
 
-    def guess(self, data, x=None, negative=False, **kwargs):
+    def guess(self, data, x, negative=False, **kwargs):
         """Estimate initial model parameter values from data."""
         pars = guess_from_peak(self, data, x, negative)
-        pars['%sexpon' % self.prefix].set(value=1.5)
+        pars[f'{self.prefix}expon'].set(value=1.5)
         return update_param_vals(pars, self.prefix, **kwargs)
 
     __init__.__doc__ = COMMON_INIT_DOC
@@ -773,7 +819,7 @@ class StudentsTModel(Model):
                "{prefix:s}sigma-{prefix:s}sigma)")
         self.set_param_hint('fwhm', expr=fmt.format(prefix=self.prefix))
 
-    def guess(self, data, x=None, negative=False, **kwargs):
+    def guess(self, data, x, negative=False, **kwargs):
         """Estimate initial model parameter values from data."""
         pars = guess_from_peak(self, data, x, negative)
         return update_param_vals(pars, self.prefix, **kwargs)
@@ -806,10 +852,10 @@ class BreitWignerModel(Model):
     def _set_paramhints_prefix(self):
         self.set_param_hint('sigma', min=0.0)
 
-    def guess(self, data, x=None, negative=False, **kwargs):
+    def guess(self, data, x, negative=False, **kwargs):
         """Estimate initial model parameter values from data."""
         pars = guess_from_peak(self, data, x, negative)
-        pars['%sq' % self.prefix].set(value=1.0)
+        pars[f'{self.prefix}q'].set(value=1.0)
         return update_param_vals(pars, self.prefix, **kwargs)
 
     __init__.__doc__ = COMMON_INIT_DOC
@@ -851,10 +897,10 @@ class LognormalModel(Model):
                "2*log(2)))")
         self.set_param_hint('fwhm', expr=fmt.format(prefix=self.prefix))
 
-    def guess(self, data, x=None, negative=False, **kwargs):
+    def guess(self, data, x, negative=False, **kwargs):
         """Estimate initial model parameter values from data."""
         pars = self.make_params(amplitude=1.0, center=0.0, sigma=0.25)
-        pars['%ssigma' % self.prefix].set(min=0.0)
+        pars[f'{self.prefix}sigma'].set(min=0.0)
         return update_param_vals(pars, self.prefix, **kwargs)
 
     __init__.__doc__ = COMMON_INIT_DOC
@@ -891,7 +937,7 @@ class DampedOscillatorModel(Model):
         self.set_param_hint('sigma', min=0)
         self.set_param_hint('height', expr=height_expr(self))
 
-    def guess(self, data, x=None, negative=False, **kwargs):
+    def guess(self, data, x, negative=False, **kwargs):
         """Estimate initial model parameter values from data."""
         pars = guess_from_peak(self, data, x, negative,
                                ampscale=0.1, sigscale=0.1)
@@ -934,6 +980,7 @@ class DampedHarmonicOscillatorModel(Model):
         self._set_paramhints_prefix()
 
     def _set_paramhints_prefix(self):
+        self.set_param_hint('center', min=0)
         self.set_param_hint('sigma', min=0)
         self.set_param_hint('gamma', min=1.e-19)
         fmt = ("({prefix:s}amplitude*{prefix:s}sigma)/"
@@ -943,11 +990,11 @@ class DampedHarmonicOscillatorModel(Model):
         self.set_param_hint('height', expr=fmt.format(tiny, prefix=self.prefix))
         self.set_param_hint('fwhm', expr=fwhm_expr(self))
 
-    def guess(self, data, x=None, negative=False, **kwargs):
+    def guess(self, data, x, negative=False, **kwargs):
         """Estimate initial model parameter values from data."""
         pars = guess_from_peak(self, data, x, negative,
                                ampscale=0.1, sigscale=0.1)
-        pars['%sgamma' % self.prefix].set(value=1.0, min=0.0)
+        pars[f'{self.prefix}gamma'].set(value=1.0, min=0.0)
         return update_param_vals(pars, self.prefix, **kwargs)
 
     __init__.__doc__ = COMMON_INIT_DOC
@@ -985,7 +1032,7 @@ class ExponentialGaussianModel(Model):
         self.set_param_hint('sigma', min=0)
         self.set_param_hint('gamma', min=0, max=20)
 
-    def guess(self, data, x=None, negative=False, **kwargs):
+    def guess(self, data, x, negative=False, **kwargs):
         """Estimate initial model parameter values from data."""
         pars = guess_from_peak(self, data, x, negative)
         return update_param_vals(pars, self.prefix, **kwargs)
@@ -1025,7 +1072,7 @@ class SkewedGaussianModel(Model):
     def _set_paramhints_prefix(self):
         self.set_param_hint('sigma', min=0)
 
-    def guess(self, data, x=None, negative=False, **kwargs):
+    def guess(self, data, x, negative=False, **kwargs):
         """Estimate initial model parameter values from data."""
         pars = guess_from_peak(self, data, x, negative)
         return update_param_vals(pars, self.prefix, **kwargs)
@@ -1064,9 +1111,9 @@ class SkewedVoigtModel(Model):
 
     def _set_paramhints_prefix(self):
         self.set_param_hint('sigma', min=0)
-        self.set_param_hint('gamma', expr='%ssigma' % self.prefix)
+        self.set_param_hint('gamma', expr=f'{self.prefix}sigma')
 
-    def guess(self, data, x=None, negative=False, **kwargs):
+    def guess(self, data, x, negative=False, **kwargs):
         """Estimate initial model parameter values from data."""
         pars = guess_from_peak(self, data, x, negative)
         return update_param_vals(pars, self.prefix, **kwargs)
@@ -1109,6 +1156,8 @@ class ThermalDistributionModel(Model):
 
     """
 
+    valid_forms = ('bose', 'maxwell', 'fermi')
+
     def __init__(self, independent_vars=['x'], prefix='', nan_policy='raise',
                  form='bose', **kwargs):
         kwargs.update({'prefix': prefix, 'nan_policy': nan_policy,
@@ -1116,14 +1165,10 @@ class ThermalDistributionModel(Model):
         super().__init__(thermal_distribution, **kwargs)
         self._set_paramhints_prefix()
 
-    def guess(self, data, x=None, negative=False, **kwargs):
+    def guess(self, data, x, negative=False, **kwargs):
         """Estimate initial model parameter values from data."""
-        if x is None:
-            center = 0
-            kt = 1
-        else:
-            center = np.mean(x)
-            kt = (max(x) - min(x))/10
+        center = np.mean(x)
+        kt = (max(x) - min(x))/10
 
         pars = self.make_params()
         return update_param_vals(pars, self.prefix, center=center, kt=kt)
@@ -1163,31 +1208,13 @@ class DoniachModel(Model):
                "*cos(pi*{prefix:s}gamma/2)")
         self.set_param_hint('height', expr=fmt.format(tiny, prefix=self.prefix))
 
-    def guess(self, data, x=None, negative=False, **kwargs):
+    def guess(self, data, x, negative=False, **kwargs):
         """Estimate initial model parameter values from data."""
         pars = guess_from_peak(self, data, x, negative, ampscale=0.5)
         return update_param_vals(pars, self.prefix, **kwargs)
 
     __init__.__doc__ = COMMON_INIT_DOC
     guess.__doc__ = COMMON_GUESS_DOC
-
-
-class DonaichModel(DoniachModel):
-    """A model of an Doniach Sunjic asymmetric lineshape.
-
-    Model added here for backwards-compatibility, will emit a
-    `FutureWarning` when used.
-
-    """
-
-    def __init__(self, independent_vars=['x'], prefix='', nan_policy='raise',
-                 **kwargs):
-
-        msg = ('Please correct the name of your built-in model: DonaichModel '
-               '--> DoniachModel. The incorrect spelling will be removed in '
-               'a later release.')
-        warnings.warn(FutureWarning(msg))
-        super().__init__(**kwargs)
 
 
 class PowerLawModel(Model):
@@ -1210,7 +1237,7 @@ class PowerLawModel(Model):
                        'independent_vars': independent_vars})
         super().__init__(powerlaw, **kwargs)
 
-    def guess(self, data, x=None, **kwargs):
+    def guess(self, data, x, **kwargs):
         """Estimate initial model parameter values from data."""
         try:
             expon, amp = np.polyfit(np.log(x+1.e-14), np.log(data+1.e-14), 1)
@@ -1245,7 +1272,7 @@ class ExponentialModel(Model):
                        'independent_vars': independent_vars})
         super().__init__(exponential, **kwargs)
 
-    def guess(self, data, x=None, **kwargs):
+    def guess(self, data, x, **kwargs):
         """Estimate initial model parameter values from data."""
         try:
             sval, oval = np.polyfit(x, np.log(abs(data)+1.e-15), 1)
@@ -1290,21 +1317,21 @@ class StepModel(Model):
 
     """
 
+    valid_forms = ('linear', 'atan', 'arctan', 'erf', 'logistic')
+
     def __init__(self, independent_vars=['x'], prefix='', nan_policy='raise',
                  form='linear', **kwargs):
         kwargs.update({'prefix': prefix, 'nan_policy': nan_policy,
                        'form': form, 'independent_vars': independent_vars})
         super().__init__(step, **kwargs)
 
-    def guess(self, data, x=None, **kwargs):
+    def guess(self, data, x, **kwargs):
         """Estimate initial model parameter values from data."""
-        if x is None:
-            return
         ymin, ymax = min(data), max(data)
         xmin, xmax = min(x), max(x)
         pars = self.make_params(amplitude=(ymax-ymin),
                                 center=(xmax+xmin)/2.0)
-        pars['%ssigma' % self.prefix].set(value=(xmax-xmin)/7.0, min=0.0)
+        pars[f'{self.prefix}sigma'].set(value=(xmax-xmin)/7.0, min=0.0)
         return update_param_vals(pars, self.prefix, **kwargs)
 
     __init__.__doc__ = COMMON_INIT_DOC
@@ -1350,6 +1377,8 @@ class RectangleModel(Model):
 
     """
 
+    valid_forms = ('linear', 'atan', 'arctan', 'erf', 'logistic')
+
     def __init__(self, independent_vars=['x'], prefix='', nan_policy='raise',
                  form='linear', **kwargs):
         kwargs.update({'prefix': prefix, 'nan_policy': nan_policy,
@@ -1362,20 +1391,17 @@ class RectangleModel(Model):
         self.set_param_hint('center1')
         self.set_param_hint('center2')
         self.set_param_hint('midpoint',
-                            expr='(%scenter1+%scenter2)/2.0' % (self.prefix,
-                                                                self.prefix))
+                            expr=f'({self.prefix}center1+{self.prefix}center2)/2.0')
 
-    def guess(self, data, x=None, **kwargs):
+    def guess(self, data, x, **kwargs):
         """Estimate initial model parameter values from data."""
-        if x is None:
-            return
         ymin, ymax = min(data), max(data)
         xmin, xmax = min(x), max(x)
         pars = self.make_params(amplitude=(ymax-ymin),
                                 center1=(xmax+xmin)/4.0,
                                 center2=3*(xmax+xmin)/4.0)
-        pars['%ssigma1' % self.prefix].set(value=(xmax-xmin)/7.0, min=0.0)
-        pars['%ssigma2' % self.prefix].set(value=(xmax-xmin)/7.0, min=0.0)
+        pars[f'{self.prefix}sigma1'].set(value=(xmax-xmin)/7.0, min=0.0)
+        pars[f'{self.prefix}sigma2'].set(value=(xmax-xmin)/7.0, min=0.0)
         return update_param_vals(pars, self.prefix, **kwargs)
 
     __init__.__doc__ = COMMON_INIT_DOC
@@ -1385,8 +1411,8 @@ class RectangleModel(Model):
 class ExpressionModel(Model):
     """ExpressionModel class."""
 
-    idvar_missing = "No independent variable found in\n %s"
-    idvar_notfound = "Cannot find independent variables '%s' in\n %s"
+    idvar_missing = "No independent variable found in\n {}"
+    idvar_notfound = "Cannot find independent variables '{}' in\n {}"
     no_prefix = "ExpressionModel does not support `prefix` argument"
 
     def __init__(self, expr, independent_vars=None, init_script=None,
@@ -1414,7 +1440,7 @@ class ExpressionModel(Model):
         2. `prefix` is **not supported** for ExpressionModel.
 
         3. `nan_policy` sets what to do when a NaN or missing value is
-        seen in the data. Should be one of:
+           seen in the data. Should be one of:
 
             - `'raise'` : raise a `ValueError` (default)
             - `'propagate'` : do nothing
@@ -1438,7 +1464,7 @@ class ExpressionModel(Model):
         if independent_vars is None and 'x' in sym_names:
             independent_vars = ['x']
         if independent_vars is None:
-            raise ValueError(self.idvar_missing % (self.expr))
+            raise ValueError(self.idvar_missing.format(self.expr))
 
         # determine which named symbols are parameter names,
         # try to find all independent variables
@@ -1457,7 +1483,7 @@ class ExpressionModel(Model):
                 if not found:
                     lost.append(independent_vars[ix])
             lost = ', '.join(lost)
-            raise ValueError(self.idvar_notfound % (lost, self.expr))
+            raise ValueError(self.idvar_notfound.format(lost, self.expr))
 
         kws['independent_vars'] = independent_vars
         if 'prefix' in kws:
@@ -1483,7 +1509,7 @@ class ExpressionModel(Model):
 
     def __repr__(self):
         """Return printable representation of ExpressionModel."""
-        return "<lmfit.ExpressionModel('%s')>" % (self.expr)
+        return f"<lmfit.ExpressionModel('{self.expr}')>"
 
     def _parse_params(self):
         """Over-write ExpressionModel._parse_params with `pass`.
@@ -1491,3 +1517,33 @@ class ExpressionModel(Model):
         This prevents normal parsing of function for parameter names.
 
         """
+
+
+lmfit_models = {'Constant': ConstantModel,
+                'Complex Constant': ComplexConstantModel,
+                'Linear': LinearModel,
+                'Quadratic': QuadraticModel,
+                'Polynomial': PolynomialModel,
+                'Gaussian': GaussianModel,
+                'Gaussian-2D': Gaussian2dModel,
+                'Lorentzian': LorentzianModel,
+                'Split-Lorentzian': SplitLorentzianModel,
+                'Voigt': VoigtModel,
+                'PseudoVoigt': PseudoVoigtModel,
+                'Moffat': MoffatModel,
+                'Pearson7': Pearson7Model,
+                'StudentsT': StudentsTModel,
+                'Breit-Wigner': BreitWignerModel,
+                'Log-Normal': LognormalModel,
+                'Damped Oscillator': DampedOscillatorModel,
+                'Damped Harmonic Oscillator': DampedHarmonicOscillatorModel,
+                'Exponential Gaussian': ExponentialGaussianModel,
+                'Skewed Gaussian': SkewedGaussianModel,
+                'Skewed Voigt': SkewedVoigtModel,
+                'Thermal Distribution': ThermalDistributionModel,
+                'Doniach': DoniachModel,
+                'Power Law': PowerLawModel,
+                'Exponential': ExponentialModel,
+                'Step': StepModel,
+                'Rectangle': RectangleModel,
+                'Expression': ExpressionModel}

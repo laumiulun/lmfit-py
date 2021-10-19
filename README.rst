@@ -1,21 +1,23 @@
 LMfit-py
 ========
 
-.. image:: https://travis-ci.org/lmfit/lmfit-py.svg
-   :target: https://travis-ci.org/lmfit/lmfit-py
+.. image:: https://dev.azure.com/lmfit/lmfit-py/_apis/build/status/lmfit.lmfit-py?branchName=master
+    :target: https://dev.azure.com/lmfit/lmfit-py/_build/latest?definitionId=1&branchName=master
 
 .. image:: https://codecov.io/gh/lmfit/lmfit-py/branch/master/graph/badge.svg
   :target: https://codecov.io/gh/lmfit/lmfit-py
 
-.. image:: 	https://img.shields.io/pypi/v/lmfit.svg
+.. image:: https://img.shields.io/pypi/v/lmfit.svg
    :target: https://pypi.org/project/lmfit
 
 .. image:: https://img.shields.io/pypi/dm/lmfit.svg
    :target: https://pypi.org/project/lmfit
 
+.. image:: https://img.shields.io/badge/docs-read-brightgreen
+   :target: https://lmfit.github.io/lmfit-py/
+
 .. image:: https://zenodo.org/badge/4185/lmfit/lmfit-py.svg
    :target: https://zenodo.org/badge/latestdoi/4185/lmfit/lmfit-py
-
 
 .. _LMfit mailing list: https://groups.google.com/group/lmfit-py
 
@@ -70,9 +72,9 @@ positional and keyword arguments as desired::
         ...
         return residual_array
 
-For each call of this function, the values for the params may have changed,
+For each call of this function, the values for the ``params`` may have changed,
 subject to the bounds and constraint settings for each Parameter. The function
-should return the residual (i.e., data-model) array to be minimized.
+should return the residual (i.e., ``data-model``) array to be minimized.
 
 The advantage here is that the function to be minimized does not have to be
 changed if different bounds or constraints are placed on the fitting Parameters.
@@ -92,7 +94,7 @@ the fit (e.g., fitting statistics and optimized parameters). The dictionary
 ``result.params`` contains the best-fit values, estimated standard deviations,
 and correlations with other variables in the fit.
 
-By default, the underlying fit algorithm is the Levenberg-Marquart algorithm
+By default, the underlying fit algorithm is the Levenberg-Marquardt algorithm
 with numerically-calculated derivatives from MINPACK's lmdif function, as used
 by ``scipy.optimize.leastsq``. Most other solvers that are present in ``scipy``
 (e.g., Nelder-Mead, differential_evolution, basinhopping, etctera) are also

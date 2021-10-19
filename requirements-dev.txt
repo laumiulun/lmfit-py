@@ -1,18 +1,21 @@
-asteval>=0.9.16
+-r requirements.txt
+cairosvg
 codecov
 corner
 coverage
 dill
 emcee>=3.0.0
+flaky
 jupyter_sphinx>=0.2.4
 matplotlib
 numdifftools
-numpy>=1.16
 pandas
 Pillow
 pre-commit
+pycairo;platform_system=="Windows"
 pytest
-scipy>=1.2
+pytest-cov
 Sphinx
-sphinx-gallery
-uncertainties>=3.0.1
+sphinx-gallery>=0.10
+sphinxcontrib-svg2pdfconverter
+sympy

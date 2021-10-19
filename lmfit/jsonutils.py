@@ -18,6 +18,9 @@ except ImportError:
     read_json = None
 
 
+pyvers = f'{sys.version_info.major}.{sys.version_info.minor}'
+
+
 def find_importer(obj):
     """Find importer of an object."""
     oname = obj.__name__
@@ -62,14 +65,16 @@ def encode4js(obj):
             val = obj.flatten().tolist()
         return dict(__class__='NDArray', __shape__=obj.shape,
                     __dtype__=obj.dtype.name, value=val)
-    if isinstance(obj, (np.float, np.int)):
+    if isinstance(obj, float):
         return float(obj)
+    if isinstance(obj, int):
+        return int(obj)
     if isinstance(obj, str):
         try:
             return str(obj)
         except UnicodeError:
             return obj
-    if isinstance(obj, np.complex):
+    if isinstance(obj, complex):
         return dict(__class__='Complex', value=(obj.real, obj.imag))
     if isinstance(obj, (tuple, list)):
         ctype = 'List'
@@ -84,8 +89,6 @@ def encode4js(obj):
         return out
     if callable(obj):
         val, importer = None, None
-        pyvers = "%d.%d" % (sys.version_info.major,
-                            sys.version_info.minor)
         if HAS_DILL:
             val = str(b64encode(dill.dumps(obj)), 'utf-8')
         else:
@@ -130,8 +133,6 @@ def decode4js(obj):
         out = read_json(obj['value'], typ='series')
     elif classname == 'Callable':
         out = val = obj['__name__']
-        pyvers = "%d.%d" % (sys.version_info.major,
-                            sys.version_info.minor)
         if pyvers == obj['pyversion'] and HAS_DILL:
             out = dill.loads(b64decode(obj['value']))
         elif obj['importer'] is not None:

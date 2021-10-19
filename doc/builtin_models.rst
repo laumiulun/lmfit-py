@@ -9,7 +9,7 @@ Built-in Fitting Models in the :mod:`models` module
 Lmfit provides several built-in fitting models in the :mod:`models` module.
 These pre-defined models each subclass from the :class:`~lmfit.model.Model` class of the
 previous chapter and wrap relatively well-known functional forms, such as
-Gaussians, Lorentzian, and Exponentials that are used in a wide range of
+Gaussian, Lorentzian, and Exponential that are used in a wide range of
 scientific domains. In fact, all the models are based on simple, plain
 Python functions defined in the :mod:`~lmfit.lineshapes` module. In addition to
 wrapping a function into a :class:`~lmfit.model.Model`, these models also provide a
@@ -117,12 +117,12 @@ of 0 on the value of ``sigma``.
 
 .. autoclass:: LognormalModel
 
-:class:`DampedOcsillatorModel`
+:class:`DampedOscillatorModel`
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. autoclass:: DampedOscillatorModel
 
-:class:`DampedHarmonicOcsillatorModel`
+:class:`DampedHarmonicOscillatorModel`
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. autoclass:: DampedHarmonicOscillatorModel
@@ -180,6 +180,17 @@ of many components of a composite model.
 ~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. autoclass:: PolynomialModel
+
+
+Periodic Models
+---------------
+
+These models correspond to periodic functions.
+
+:class:`SineModel`
+~~~~~~~~~~~~~~~~~~~~~~
+
+.. autoclass:: SineModel
 
 
 Step-like models
@@ -320,7 +331,7 @@ and ``wid``, and build a model that can be used to fit data.
 Example 1: Fit Peak data to Gaussian, Lorentzian, and Voigt profiles
 --------------------------------------------------------------------
 
-Here, we will fit data to three similar line shapes, in order to decide which
+Here, we will fit data to three similar lineshapes, in order to decide which
 might be the better model. We will start with a Gaussian profile, as in
 the previous chapter, but use the built-in :class:`GaussianModel` instead
 of writing one ourselves. This is a slightly different version from the
@@ -367,9 +378,9 @@ are pretty good. A plot of the fit:
     %config InlineBackend.figure_format = 'svg'
 
     import matplotlib.pyplot as plt
-    plt.plot(x, y, 'b-')
-    plt.plot(x, out.best_fit, 'r-', label='Gaussian Model')
-    plt.legend(loc='best')
+    plt.plot(x, y, '-')
+    plt.plot(x, out.best_fit, '-', label='Gaussian Model')
+    plt.legend()
     plt.show()
 
 shows a decent match to the data -- the fit worked with no explicit setting
@@ -385,7 +396,7 @@ better? To do this, we simply replace ``GaussianModel`` with
     mod = LorentzianModel()
 
 with the rest of the script as above. Perhaps predictably, the first thing
-we try gives results that are worse by comaparing the fit statistics:
+we try gives results that are worse by comparing the fit statistics:
 
 .. jupyter-execute::
     :hide-code:
@@ -399,9 +410,9 @@ and also by visual inspection of the fit to the data (figure below).
 .. jupyter-execute::
     :hide-code:
 
-     plt.plot(x, y, 'b-')
-     plt.plot(x, out.best_fit, 'r-', label='Lorentzian Model')
-     plt.legend(loc='best')
+     plt.plot(x, y, '-')
+     plt.plot(x, out.best_fit, '-', label='Lorentzian Model')
+     plt.legend()
      plt.show()
 
 The tails are now too big, and the value for :math:`\chi^2` almost doubled.
@@ -429,15 +440,15 @@ in the figure below (left).
     :hide-code:
 
     fig, axes = plt.subplots(1, 2, figsize=(12.8, 4.8))
-    axes[0].plot(x, y, 'b-')
-    axes[0].plot(x, out.best_fit, 'r-', label='Voigt Model\ngamma constrained')
-    axes[0].legend(loc='best')
+    axes[0].plot(x, y, '-')
+    axes[0].plot(x, out.best_fit, '-', label='Voigt Model\ngamma constrained')
+    axes[0].legend()
     # free gamma parameter
     pars['gamma'].set(value=0.7, vary=True, expr='')
     out_gamma = mod.fit(y, pars, x=x)
-    axes[1].plot(x, y, 'b-')
-    axes[1].plot(x, out_gamma.best_fit, 'r-', label='Voigt Model\ngamma unconstrained')
-    axes[1].legend(loc='best')
+    axes[1].plot(x, y, '-')
+    axes[1].plot(x, out_gamma.best_fit, '-', label='Voigt Model\ngamma unconstrained')
+    axes[1].legend()
     plt.show()
 
 Fit to peak with Voigt model (left) and Voigt model with ``gamma``
@@ -514,10 +525,10 @@ with a plot of
 .. jupyter-execute::
     :hide-code:
 
-    plt.plot(x, y, 'b')
-    plt.plot(x, out.init_fit, 'k--', label='initial fit')
-    plt.plot(x, out.best_fit, 'r-', label='best fit')
-    plt.legend(loc='best')
+    plt.plot(x, y)
+    plt.plot(x, out.init_fit, '--', label='initial fit')
+    plt.plot(x, out.best_fit, '-', label='best fit')
+    plt.legend()
     plt.show()
 
 
@@ -532,7 +543,7 @@ different parts of the model having the same name. To overcome this, each
 :class:`~lmfit.model.Model` can have a ``prefix`` attribute (normally set to a blank
 string) that will be put at the beginning of each parameter name. To
 illustrate, we fit one of the classic datasets from the `NIST StRD`_ suite
-involving a decaying exponential and two gaussians.
+involving a decaying exponential and two Gaussians.
 
 .. jupyter-execute:: ../examples/doc_builtinmodels_nistgauss.py
     :hide-output:
@@ -565,17 +576,17 @@ components displayed on the right:
     :hide-code:
 
     fig, axes = plt.subplots(1, 2, figsize=(12.8, 4.8))
-    axes[0].plot(x, y, 'b')
-    axes[0].plot(x, init, 'k--', label='initial fit')
-    axes[0].plot(x, out.best_fit, 'r-', label='best fit')
-    axes[0].legend(loc='best')
+    axes[0].plot(x, y)
+    axes[0].plot(x, init, '--', label='initial fit')
+    axes[0].plot(x, out.best_fit, '-', label='best fit')
+    axes[0].legend()
 
     comps = out.eval_components(x=x)
-    axes[1].plot(x, y, 'b')
-    axes[1].plot(x, comps['g1_'], 'g--', label='Gaussian component 1')
-    axes[1].plot(x, comps['g2_'], 'm--', label='Gaussian component 2')
-    axes[1].plot(x, comps['exp_'], 'k--', label='Exponential component')
-    axes[1].legend(loc='best')
+    axes[1].plot(x, y)
+    axes[1].plot(x, comps['g1_'], '--', label='Gaussian component 1')
+    axes[1].plot(x, comps['g2_'], '--', label='Gaussian component 2')
+    axes[1].plot(x, comps['exp_'], '--', label='Exponential component')
+    axes[1].legend()
 
     plt.show()
 
@@ -611,10 +622,10 @@ we can get a better initial estimate (see below).
 .. jupyter-execute::
     :hide-code:
 
-    plt.plot(x, y, 'b')
-    plt.plot(x, out.init_fit, 'k--', label='initial fit')
-    plt.plot(x, out.best_fit, 'r-', label='best fit')
-    plt.legend(loc='best')
+    plt.plot(x, y)
+    plt.plot(x, out.init_fit, '--', label='initial fit')
+    plt.plot(x, out.best_fit, '-', label='best fit')
+    plt.legend()
 
     plt.show()
 

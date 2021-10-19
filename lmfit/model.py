@@ -1,6 +1,5 @@
 """Implementation of the Model interface."""
 
-from collections import OrderedDict
 from copy import deepcopy
 from functools import wraps
 import inspect
@@ -12,6 +11,8 @@ import numpy as np
 from scipy.special import erf
 from scipy.stats import t
 
+import lmfit
+
 from . import Minimizer, Parameter, Parameters, lineshapes
 from .confidence import conf_interval
 from .jsonutils import HAS_DILL, decode4js, encode4js
@@ -21,7 +22,7 @@ from .printfuncs import ci_report, fit_report, fitreport_html_table
 # Use pandas.isnull for aligning missing data if pandas is available.
 # otherwise use numpy.isnan
 try:
-    from pandas import isnull, Series
+    from pandas import Series, isnull
 except ImportError:
     isnull = np.isnan
     Series = type(NotImplemented)
@@ -37,7 +38,7 @@ def _align(var, mask, data):
 
 
 try:
-    from matplotlib import pyplot as plt
+    import matplotlib  # noqa: F401
     _HAS_MATPLOTLIB = True
 except Exception:
     _HAS_MATPLOTLIB = False
@@ -70,7 +71,7 @@ def get_reducer(option):
 
     """
     if option not in ['real', 'imag', 'abs', 'angle']:
-        raise ValueError("Invalid parameter name ('%s') for function 'propagate_err'." % option)
+        raise ValueError(f"Invalid option ('{option}') for function 'propagate_err'.")
 
     def reducer(array):
         """Convert a complex array to a real array.
@@ -134,12 +135,15 @@ def propagate_err(z, dz, option):
     so a value of `math:pi` is returned.
 
     In the case where ``option='abs'`` and ``numpy.abs(z) == 0`` for any
-    value of `z` the mangnitude uncertainty is approximated by
+    value of `z` the magnitude uncertainty is approximated by
     ``numpy.abs(dz)`` for that value.
 
     """
     if option not in ['real', 'imag', 'abs', 'angle']:
-        raise ValueError("Invalid parameter name ('%s') for function 'propagate_err'." % option)
+        raise ValueError(f"Invalid option ('{option}') for function 'propagate_err'.")
+
+    if not z.shape == dz.shape:
+        raise ValueError(f"shape of z: {z.shape} != shape of dz: {dz.shape}")
 
     # Check the main vector for complex. Do nothing if real.
     if any(np.iscomplex(z)):
@@ -191,6 +195,7 @@ class Model:
     _invalid_par = "Invalid parameter name ('%s') for function %s"
     _invalid_hint = "unknown parameter hint '%s' for param '%s'"
     _hint_names = ('value', 'vary', 'min', 'max', 'expr')
+    valid_forms = ()
 
     def __init__(self, func, independent_vars=None, param_names=None,
                  nan_policy='raise', prefix='', name=None, **kws):
@@ -266,8 +271,8 @@ class Model:
         self.nan_policy = nan_policy
 
         self.opts = kws
-        self.param_hints = OrderedDict()
         # the following has been changed from OrderedSet for the time being
+        self.param_hints = {}
         self._param_names = []
         self._parse_params()
         if self.independent_vars is None:
@@ -280,13 +285,13 @@ class Model:
         out = self._name
         opts = []
         if len(self._prefix) > 0:
-            opts.append("prefix='%s'" % (self._prefix))
+            opts.append(f"prefix='{self._prefix}'")
         if long:
             for k, v in self.opts.items():
-                opts.append("%s='%s'" % (k, v))
+                opts.append(f"{k}='{v}'")
         if len(opts) > 0:
-            out = "%s, %s" % (out, ', '.join(opts))
-        return "Model(%s)" % out
+            out = f"{out}, {', '.join(opts)}"
+        return f"Model({out})"
 
     def _get_state(self):
         """Save a Model for serialization.
@@ -298,6 +303,8 @@ class Model:
         funcdef = None
         if HAS_DILL:
             funcdef = self.func
+        if self.func.__name__ == '_eval':
+            funcdef = self.expr
         state = (self.func.__name__, funcdef, self._name, self._prefix,
                  self.independent_vars, self._param_root_names,
                  self.param_hints, self.nan_policy, self.opts)
@@ -443,7 +450,7 @@ class Model:
 
     def __repr__(self):
         """Return representation of Model."""
-        return "<lmfit.Model: %s>" % (self.name)
+        return f"<lmfit.Model: {self.name}>"
 
     def copy(self, **kwargs):
         """DOES NOT WORK."""
@@ -479,7 +486,7 @@ class Model:
                     else:
                         kw_args[fnam] = fpar.default
                 elif fpar.kind == fpar.VAR_POSITIONAL:
-                    raise ValueError("varargs '*%s' is not supported" % fnam)
+                    raise ValueError(f"varargs '*{fnam}' is not supported")
         # inspection done
 
         self._func_haskeywords = keywords_ is not None
@@ -524,7 +531,7 @@ class Model:
         if self._prefix is None:
             self._prefix = ''
         for pname in self._param_root_names:
-            names.append("%s%s" % (self._prefix, pname))
+            names.append(f"{self._prefix}{pname}")
 
         # check variables names for validity
         # The implicit magic in fit() requires us to disallow some
@@ -583,7 +590,7 @@ class Model:
             name = name[npref:]
 
         if name not in self.param_hints:
-            self.param_hints[name] = OrderedDict()
+            self.param_hints[name] = {}
 
         for key, val in kwargs.items():
             if key in self._hint_names:
@@ -668,20 +675,20 @@ class Model:
                 par.value = kwargs[name]
             params.add(par)
             if verbose:
-                print(' - Adding parameter "%s"' % name)
+                print(f' - Adding parameter "{name}"')
 
         # next build parameters defined in param_hints
         # note that composites may define their own additional
         # convenience parameters here
         for basename, hint in self.param_hints.items():
-            name = "%s%s" % (self._prefix, basename)
+            name = f"{self._prefix}{basename}"
             if name in params:
                 par = params[name]
             else:
                 par = Parameter(name=name)
                 params.add(par)
                 if verbose:
-                    print(' - Adding parameter for hint "%s"' % name)
+                    print(f' - Adding parameter for hint "{name}"')
             par._delay_asteval = True
             for item in self._hint_names:
                 if item in hint:
@@ -696,7 +703,7 @@ class Model:
             p._delay_asteval = False
         return params
 
-    def guess(self, data, **kws):
+    def guess(self, data, x, **kws):
         """Guess starting values for the parameters of a Model.
 
         This is not implemented for all models, but is available for many
@@ -705,7 +712,9 @@ class Model:
         Parameters
         ----------
         data : array_like
-            Array of data to use to guess parameter values.
+            Array of data (i.e., y-values) to use to guess parameter values.
+        x : array_like
+            Array of values for the independent variable (i.e., x-values).
         **kws : optional
             Additional keyword arguments, passed to model function.
 
@@ -725,9 +734,12 @@ class Model:
         `self.make_params()`, update starting values and return a
         Parameters object.
 
+        .. versionchanged:: 1.0.3
+           Argument ``x`` is now explicitly required to estimate starting values.
+
         """
         cname = self.__class__.__name__
-        msg = 'guess() not implemented for %s' % cname
+        msg = f'guess() not implemented for {cname}'
         raise NotImplementedError(msg)
 
     def _residual(self, params, data, weights, **kwargs):
@@ -744,7 +756,7 @@ class Model:
 
         Since the underlying `scipy.optimize` routines expect
         ``numpy.float`` arrays, the only complex type supported is
-        ``np.complex``.
+        ``complex``.
 
         The "ravels" throughout are necessary to support `pandas.Series`.
 
@@ -759,16 +771,16 @@ class Model:
 
         diff = model - data
 
-        if diff.dtype == np.complex:
+        if diff.dtype == complex:
             # data/model are complex
-            diff = diff.ravel().view(np.float)
+            diff = diff.ravel().view(float)
             if weights is not None:
-                if weights.dtype == np.complex:
+                if weights.dtype == complex:
                     # weights are complex
-                    weights = weights.ravel().view(np.float)
+                    weights = weights.ravel().view(float)
                 else:
                     # real weights but complex data
-                    weights = (weights + 1j * weights).ravel().view(np.float)
+                    weights = (weights + 1j * weights).ravel().view(float)
         if weights is not None:
             diff *= weights
         return np.asarray(diff).ravel()  # for compatibility with pandas.Series
@@ -787,13 +799,24 @@ class Model:
             kwargs = {}
         out = {}
         out.update(self.opts)
+
+        # 1. fill in in all parameter values
         for name, par in params.items():
             if strip:
                 name = self._strip_prefix(name)
             if name in self._func_allargs or self._func_haskeywords:
                 out[name] = par.value
 
-        # kwargs handled slightly differently -- may set param value too!
+        # 2. for each function argument, use 'prefix+varname' in params,
+        # avoiding possible name collisions with unprefixed params
+        if len(self._prefix) > 0:
+            for fullname in self._param_names:
+                if fullname in params:
+                    name = self._strip_prefix(fullname)
+                    if name in self._func_allargs or self._func_haskeywords:
+                        out[name] = params[fullname].value
+
+        # 3. kwargs handled slightly differently -- may set param value too!
         for name, val in kwargs.items():
             if strip:
                 name = self._strip_prefix(name)
@@ -807,7 +830,7 @@ class Model:
         """Generate **all** function args for all functions."""
         args = {}
         for key, val in self.make_funcargs(params, kwargs).items():
-            args["%s%s" % (self._prefix, key)] = val
+            args[f"{self._prefix}{key}"] = val
         return args
 
     def eval(self, params=None, **kwargs):
@@ -822,7 +845,7 @@ class Model:
 
         Returns
         -------
-        numpy.ndarray
+        numpy.ndarray, float, int or complex
             Value of model given the parameters and other arguments.
 
         Notes
@@ -835,6 +858,11 @@ class Model:
         2. all non-parameter arguments for the model function, **including
         all the independent variables** will need to be passed in using
         keyword arguments.
+
+        3. The return type depends on the model function. For many of the
+        built-models it is a `numpy.ndarray`, with the exception of
+        `ConstantModel` and `ComplexConstantModel`, which return a `float`/`int`
+        or `complex` value.
 
         """
         return self.func(**self.make_funcargs(params, kwargs))
@@ -856,7 +884,7 @@ class Model:
 
         Returns
         -------
-        OrderedDict
+        dict
             Keys are prefixes for component model, values are value of
             each component.
 
@@ -959,33 +987,23 @@ class Model:
         # All remaining kwargs should correspond to independent variables.
         for name in kwargs:
             if name not in self.independent_vars:
-                warnings.warn("The keyword argument %s does not " % name +
+                warnings.warn(f"The keyword argument {name} does not " +
                               "match any arguments of the model function. " +
                               "It will be ignored.", UserWarning)
 
         # If any parameter is not initialized raise a more helpful error.
-        missing_param = any([p not in params.keys()
-                             for p in self.param_names])
-        blank_param = any([(p.value is None and p.expr is None)
-                           for p in params.values()])
+        missing_param = any(p not in params.keys() for p in self.param_names)
+        blank_param = any((p.value is None and p.expr is None)
+                          for p in params.values())
         if missing_param or blank_param:
             msg = ('Assign each parameter an initial value by passing '
                    'Parameters or keyword arguments to fit.\n')
             missing = [p for p in self.param_names if p not in params.keys()]
             blank = [name for name, p in params.items()
                      if p.value is None and p.expr is None]
-            msg += 'Missing parameters: %s\n' % str(missing)
-            msg += 'Non initialized parameters: %s' % str(blank)
+            msg += f'Missing parameters: {str(missing)}\n'
+            msg += f'Non initialized parameters: {str(blank)}'
             raise ValueError(msg)
-
-        # Do not alter anything that implements the array interface (np.array, pd.Series)
-        # but convert other iterables (e.g., Python lists) to NumPy arrays.
-        if not hasattr(data, '__array__'):
-            data = np.asfarray(data)
-        for var in self.independent_vars:
-            var_data = kwargs[var]
-            if isinstance(var_data, (list, tuple)):
-                kwargs[var] = np.asfarray(var_data)
 
         # Handle null/missing values.
         if nan_policy is not None:
@@ -1001,11 +1019,26 @@ class Model:
 
         # If independent_vars and data are alignable (pandas), align them,
         # and apply the mask from above if there is one.
-
         for var in self.independent_vars:
             if not np.isscalar(kwargs[var]):
-                # print("Model fit align ind dep ", var, mask.sum())
                 kwargs[var] = _align(kwargs[var], mask, data)
+
+        # Make sure `dtype` for data is always `float64` or `complex128`
+        if np.isrealobj(data):
+            data = np.asfarray(data)
+        elif np.iscomplexobj(data):
+            data = np.asarray(data, dtype='complex128')
+
+        # Coerce `dtype` for independent variable(s) to `float64` or
+        # `complex128` when the variable has one of the following types: list,
+        # tuple, numpy.ndarray, or pandas.Series
+        for var in self.independent_vars:
+            var_data = kwargs[var]
+            if isinstance(var_data, (list, tuple, np.ndarray, Series)):
+                if np.isrealobj(var_data):
+                    kwargs[var] = np.asfarray(var_data)
+                elif np.iscomplexobj(var_data):
+                    kwargs[var] = np.asarray(var_data, dtype='complex128')
 
         if fit_kws is None:
             fit_kws = {}
@@ -1046,10 +1079,6 @@ class CompositeModel(Model):
 
     """
 
-    _names_collide = ("\nTwo models have parameters named '{clash}'. "
-                      "Use distinct names.")
-    _bad_arg = "CompositeModel: argument {arg} is not a Model"
-    _bad_op = "CompositeModel: operator {op} is not callable"
     _known_ops = {operator.add: '+', operator.sub: '-',
                   operator.mul: '*', operator.truediv: '/'}
 
@@ -1073,11 +1102,11 @@ class CompositeModel(Model):
 
         """
         if not isinstance(left, Model):
-            raise ValueError(self._bad_arg.format(arg=left))
+            raise ValueError(f'CompositeModel: argument {left} is not a Model')
         if not isinstance(right, Model):
-            raise ValueError(self._bad_arg.format(arg=right))
+            raise ValueError(f'CompositeModel: argument {right} is not a Model')
         if not callable(op):
-            raise ValueError(self._bad_op.format(op=op))
+            raise ValueError(f'CompositeModel: operator {op} is not callable')
 
         self.left = left
         self.right = right
@@ -1087,7 +1116,8 @@ class CompositeModel(Model):
         if len(name_collisions) > 0:
             msg = ''
             for collision in name_collisions:
-                msg += self._names_collide.format(clash=collision)
+                msg += (f"\nTwo models have parameters named '{collision}'; "
+                        "use distinct names.")
             raise NameError(msg)
 
         # we assume that all the sub-models have the same independent vars
@@ -1103,7 +1133,7 @@ class CompositeModel(Model):
         for side in (left, right):
             prefix = side.prefix
             for basename, hint in side.param_hints.items():
-                self.param_hints["%s%s" % (prefix, basename)] = hint
+                self.param_hints[f"{prefix}{basename}"] = hint
 
     def _parse_params(self):
         self._func_haskeywords = (self.left._func_haskeywords or
@@ -1116,9 +1146,9 @@ class CompositeModel(Model):
         self.opts.update(self.left.opts)
 
     def _reprstring(self, long=False):
-        return "(%s %s %s)" % (self.left._reprstring(long=long),
-                               self._known_ops.get(self.op, self.op),
-                               self.right._reprstring(long=long))
+        return (f"({self.left._reprstring(long=long)} "
+                f"{self._known_ops.get(self.op, self.op)} "
+                f"{self.right._reprstring(long=long)})")
 
     def eval(self, params=None, **kwargs):
         """Evaluate model function for composite model."""
@@ -1126,8 +1156,8 @@ class CompositeModel(Model):
                        self.right.eval(params=params, **kwargs))
 
     def eval_components(self, **kwargs):
-        """Return OrderedDict of name, results for each component."""
-        out = OrderedDict(self.left.eval_components(**kwargs))
+        """Return dictionary of name, results for each component."""
+        out = dict(self.left.eval_components(**kwargs))
         out.update(self.right.eval_components(**kwargs))
         return out
 
@@ -1218,9 +1248,17 @@ def _buildmodel(state, funcdefs=None):
         if fcndef is None:
             raise ValueError("Cannot restore Model: model function not found")
 
-        model = Model(fcndef, name=name, prefix=prefix,
-                      independent_vars=ivars, param_names=pnames,
-                      nan_policy=nan_policy, **opts)
+        if fname == '_eval' and isinstance(fcndef, str):
+            from .models import ExpressionModel
+            model = ExpressionModel(fcndef, name=name,
+                                    independent_vars=ivars,
+                                    param_names=pnames,
+                                    nan_policy=nan_policy, **opts)
+
+        else:
+            model = Model(fcndef, name=name, prefix=prefix,
+                          independent_vars=ivars, param_names=pnames,
+                          nan_policy=nan_policy, **opts)
 
         for name, hint in phints.items():
             model.set_param_hint(name, **hint)
@@ -1389,8 +1427,8 @@ class ModelResult(Minimizer):
 
         Returns
         -------
-        numpy.ndarray
-            Array for evaluated model.
+        numpy.ndarray, float, int, or complex
+            Array or value for the evaluated model.
 
         """
         userkws = self.userkws.copy()
@@ -1411,7 +1449,7 @@ class ModelResult(Minimizer):
 
         Returns
         -------
-        OrderedDict
+        dict
             Keys are prefixes of component models, and values are the
             estimated model value for each component of the model.
 
@@ -1477,7 +1515,7 @@ class ModelResult(Minimizer):
         covar = self.covar
         fjac = np.zeros((nvarys, ndata))
         df2 = np.zeros(ndata)
-        if any([p.stderr is None for p in params.values()]):
+        if any(p.stderr is None for p in params.values()):
             return df2
 
         # find derivative by hand!
@@ -1576,14 +1614,14 @@ class ModelResult(Minimizer):
                             show_correl=show_correl,
                             min_correl=min_correl, sort_pars=sort_pars)
         modname = self.model._reprstring(long=True)
-        return '[[Model]]\n    %s\n%s' % (modname, report)
+        return f'[[Model]]\n    {modname}\n{report}'
 
     def _repr_html_(self, show_correl=True, min_correl=0.1):
         """Return a HTML representation of parameters data."""
         report = fitreport_html_table(self, show_correl=show_correl,
                                       min_correl=min_correl)
         modname = self.model._reprstring(long=True)
-        return "<h2> Model</h2> %s %s" % (modname, report)
+        return f"<h2> Model</h2> {modname} {report}"
 
     def dumps(self, **kws):
         """Represent ModelResult as a JSON string.
@@ -1623,7 +1661,13 @@ class ModelResult(Minimizer):
                 continue
             if isinstance(val, np.bool_):
                 val = bool(val)
+
             out[attr] = encode4js(val)
+
+        val = out.get('message', '')
+        if isinstance(val, bytes):
+            out['message'] = str(val, encoding='ASCII')
+
         return json.dumps(out, **kws)
 
     def dump(self, fp, **kws):
@@ -1684,12 +1728,19 @@ class ModelResult(Minimizer):
 
         # params
         self.params = Parameters()
+        self.init_params = Parameters()
         state = {'unique_symbols': modres['unique_symbols'], 'params': []}
+        ini_state = {'unique_symbols': modres['unique_symbols'], 'params': []}
         for parstate in modres['params']:
             _par = Parameter(name='')
             _par.__setstate__(parstate)
             state['params'].append(_par)
+            _par = Parameter(name='')
+            _par.__setstate__(parstate)
+            ini_state['params'].append(_par)
+
         self.params.__setstate__(state)
+        self.init_params.__setstate__(ini_state)
 
         for attr in ('aborted', 'aic', 'best_fit', 'best_values', 'bic',
                      'chisqr', 'ci_out', 'col_deriv', 'covar', 'data',
@@ -1705,7 +1756,13 @@ class ModelResult(Minimizer):
         if len(self.userargs) == 2:
             self.data = self.userargs[0]
             self.weights = self.userargs[1]
-        self.init_params = self.model.make_params(**self.init_values)
+
+        for parname, val in self.init_values.items():
+            par = self.init_params.get(parname, None)
+            if par is not None:
+                par.correl = par.stderr = None
+                par.value = par.init_value = self.init_values[parname]
+        self.init_fit = self.model.eval(self.init_params, **self.userkws)
         self.result = MinimizerResult()
         self.result.params = self.params
         self.init_vals = list(self.init_values.items())
@@ -1739,7 +1796,7 @@ class ModelResult(Minimizer):
     def plot_fit(self, ax=None, datafmt='o', fitfmt='-', initfmt='--',
                  xlabel=None, ylabel=None, yerr=None, numpoints=None,
                  data_kws=None, fit_kws=None, init_kws=None, ax_kws=None,
-                 show_init=False, parse_complex='abs'):
+                 show_init=False, parse_complex='abs', title=None):
         """Plot the fit results using matplotlib, if available.
 
         The plot will include the data points, the initial fit curve
@@ -1784,6 +1841,8 @@ class ModelResult(Minimizer):
             How to reduce complex data for plotting. Options are one of:
             `'abs'` (default), `'real'`, `'imag'`, or `'angle'`, which
             correspond to the NumPy functions with the same name.
+        title : str, optional
+            Matplotlib format string for figure title.
 
         Returns
         -------
@@ -1831,7 +1890,7 @@ class ModelResult(Minimizer):
             return False
 
         if not isinstance(ax, plt.Axes):
-            ax = plt.gca(**ax_kws)
+            ax = plt.axes(**ax_kws)
 
         x_array = self.userkws[independent_var]
 
@@ -1842,11 +1901,15 @@ class ModelResult(Minimizer):
             x_array_dense = x_array
 
         if show_init:
+            y_eval_init = self.model.eval(self.init_params,
+                                          **{independent_var: x_array_dense})
+            if isinstance(self.model, (lmfit.models.ConstantModel,
+                                       lmfit.models.ComplexConstantModel)):
+                y_eval_init *= np.ones(x_array_dense.size)
+
             ax.plot(
-                x_array_dense,
-                reduce_complex(self.model.eval(
-                    self.init_params, **{independent_var: x_array_dense})),
-                initfmt, label='init', **init_kws)
+                x_array_dense, reduce_complex(y_eval_init), initfmt,
+                label='initial fit', **init_kws)
 
         if yerr is None and self.weights is not None:
             yerr = 1.0/self.weights
@@ -1859,13 +1922,18 @@ class ModelResult(Minimizer):
             ax.plot(x_array, reduce_complex(self.data),
                     datafmt, label='data', **data_kws)
 
-        ax.plot(
-            x_array_dense,
-            reduce_complex(self.model.eval(self.params,
-                                           **{independent_var: x_array_dense})),
-            fitfmt, label='best-fit', **fit_kws)
+        y_eval = self.model.eval(self.params, **{independent_var: x_array_dense})
+        if isinstance(self.model, (lmfit.models.ConstantModel,
+                                   lmfit.models.ComplexConstantModel)):
+            y_eval *= np.ones(x_array_dense.size)
 
-        ax.set_title(self.model.name)
+        ax.plot(x_array_dense, reduce_complex(y_eval), fitfmt, label='best fit',
+                **fit_kws)
+
+        if title:
+            ax.set_title(title)
+        elif ax.get_title() == '':
+            ax.set_title(self.model.name)
         if xlabel is None:
             ax.set_xlabel(independent_var)
         else:
@@ -1874,12 +1942,13 @@ class ModelResult(Minimizer):
             ax.set_ylabel('y')
         else:
             ax.set_ylabel(ylabel)
-        ax.legend(loc='best')
+        ax.legend()
         return ax
 
     @_ensureMatplotlib
     def plot_residuals(self, ax=None, datafmt='o', yerr=None, data_kws=None,
-                       fit_kws=None, ax_kws=None, parse_complex='abs'):
+                       fit_kws=None, ax_kws=None, parse_complex='abs',
+                       title=None):
         """Plot the fit residuals using matplotlib, if available.
 
         If `yerr` is supplied or if the model included weights, errorbars
@@ -1904,6 +1973,8 @@ class ModelResult(Minimizer):
             How to reduce complex data for plotting. Options are one of:
             `'abs'` (default), `'real'`, `'imag'`, or `'angle'`, which
             correspond to the NumPy functions with the same name.
+        title : str, optional
+            Matplotlib format string for figure title.
 
         Returns
         -------
@@ -1949,32 +2020,40 @@ class ModelResult(Minimizer):
             return False
 
         if not isinstance(ax, plt.Axes):
-            ax = plt.gca(**ax_kws)
+            ax = plt.axes(**ax_kws)
 
         x_array = self.userkws[independent_var]
 
-        ax.axhline(0, **fit_kws)
+        ax.axhline(0, **fit_kws, color='k')
+
+        y_eval = self.model.eval(self.params, **{independent_var: x_array})
+        if isinstance(self.model, (lmfit.models.ConstantModel,
+                                   lmfit.models.ComplexConstantModel)):
+            y_eval *= np.ones(x_array.size)
 
         if yerr is None and self.weights is not None:
             yerr = 1.0/self.weights
-        if yerr is not None:
-            ax.errorbar(x_array, reduce_complex(self.eval()) - reduce_complex(self.data),
-                        yerr=propagate_err(self.data, yerr, parse_complex),
-                        fmt=datafmt, label='residuals', **data_kws)
-        else:
-            ax.plot(x_array, reduce_complex(self.eval()) - reduce_complex(self.data), datafmt,
-                    label='residuals', **data_kws)
 
-        ax.set_title(self.model.name)
+        residuals = reduce_complex(self.eval()) - reduce_complex(self.data)
+        if yerr is not None:
+            ax.errorbar(x_array, residuals,
+                        yerr=propagate_err(self.data, yerr, parse_complex),
+                        fmt=datafmt, **data_kws)
+        else:
+            ax.plot(x_array, residuals, datafmt, **data_kws)
+
+        if title:
+            ax.set_title(title)
+        elif ax.get_title() == '':
+            ax.set_title(self.model.name)
         ax.set_ylabel('residuals')
-        ax.legend(loc='best')
         return ax
 
     @_ensureMatplotlib
     def plot(self, datafmt='o', fitfmt='-', initfmt='--', xlabel=None,
              ylabel=None, yerr=None, numpoints=None, fig=None, data_kws=None,
              fit_kws=None, init_kws=None, ax_res_kws=None, ax_fit_kws=None,
-             fig_kws=None, show_init=False, parse_complex='abs'):
+             fig_kws=None, show_init=False, parse_complex='abs', title=None):
         """Plot the fit results and residuals using matplotlib.
 
         The method will produce a matplotlib figure (if package available)
@@ -2024,11 +2103,12 @@ class ModelResult(Minimizer):
             How to reduce complex data for plotting. Options are one of:
             `'abs'` (default), `'real'`, `'imag'`, or `'angle'`, which
             correspond to the NumPy functions with the same name.
+        title : str, optional
+            Matplotlib format string for figure title.
 
         Returns
         -------
-        tuple
-            A tuple with matplotlib's Figure and GridSpec objects.
+        matplotlib.figure.Figure
 
         See Also
         --------
@@ -2052,6 +2132,7 @@ class ModelResult(Minimizer):
         called, otherwise `fig_kws` is ignored.
 
         """
+        from matplotlib import pyplot as plt
         if data_kws is None:
             data_kws = {}
         if fit_kws is None:
@@ -2085,10 +2166,12 @@ class ModelResult(Minimizer):
                       initfmt=initfmt, xlabel=xlabel, ylabel=ylabel,
                       numpoints=numpoints, data_kws=data_kws,
                       fit_kws=fit_kws, init_kws=init_kws, ax_kws=ax_fit_kws,
-                      show_init=show_init, parse_complex=parse_complex)
+                      show_init=show_init, parse_complex=parse_complex,
+                      title=title)
         self.plot_residuals(ax=ax_res, datafmt=datafmt, yerr=yerr,
                             data_kws=data_kws, fit_kws=fit_kws,
-                            ax_kws=ax_res_kws, parse_complex=parse_complex)
+                            ax_kws=ax_res_kws, parse_complex=parse_complex,
+                            title=title)
         plt.setp(ax_res.get_xticklabels(), visible=False)
         ax_fit.set_title('')
-        return fig, gs
+        return fig

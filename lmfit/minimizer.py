@@ -22,8 +22,7 @@ import numbers
 import warnings
 
 import numpy as np
-from numpy.dual import inv
-from numpy.linalg import LinAlgError
+from scipy.linalg import LinAlgError, inv
 from scipy.optimize import basinhopping as scipy_basinhopping
 from scipy.optimize import brute as scipy_brute
 from scipy.optimize import differential_evolution
@@ -36,7 +35,6 @@ from scipy.sparse import issparse
 from scipy.sparse.linalg import LinearOperator
 from scipy.stats import cauchy as cauchy_dist
 from scipy.stats import norm as norm_dist
-from scipy.version import version as scipy_version
 import uncertainties
 
 from ._ampgo import ampgo
@@ -69,7 +67,7 @@ except ImportError:
 
 # check for dill
 try:
-    import dill   # noqa: F401
+    import dill  # noqa: F401
     HAS_DILL = True
 except ImportError:
     HAS_DILL = False
@@ -78,7 +76,7 @@ except ImportError:
 # define the namedtuple here so pickle will work with the MinimizerResult
 Candidate = namedtuple('Candidate', ['params', 'score'])
 
-MAXEVAL_Warning = "ignoring `%s` argument to `%s()`. Use `max_nfev` instead."
+maxeval_warning = "ignoring `{}` argument to `{}()`. Use `max_nfev` instead."
 
 
 def thisfuncname():
@@ -141,7 +139,7 @@ class MinimizerException(Exception):
 
     def __str__(self):
         """string"""
-        return "{}".format(self.msg)
+        return f"{self.msg}"
 
 
 class AbortFitException(MinimizerException):
@@ -349,16 +347,13 @@ class MinimizerResult:
         if hasattr(self, 'candidates'):
             if candidate_nmb == 'all':
                 for i, candidate in enumerate(self.candidates):
-                    print("\nCandidate #{}, chisqr = "
-                          "{:.3f}".format(i+1, candidate.score))
+                    print(f"\nCandidate #{i + 1}, chisqr = {candidate.score:.3f}")
                     candidate.params.pretty_print()
             elif (candidate_nmb < 1 or candidate_nmb > len(self.candidates)):
-                raise ValueError("'candidate_nmb' should be between 1 and {}."
-                                 .format(len(self.candidates)))
+                raise ValueError(f"'candidate_nmb' should be between 1 and {len(self.candidates)}.")
             else:
                 candidate = self.candidates[candidate_nmb-1]
-                print("\nCandidate #{}, chisqr = "
-                      "{:.3f}".format(candidate_nmb, candidate.score))
+                print(f"\nCandidate #{candidate_nmb}, chisqr = {candidate.score:.3f}")
                 candidate.params.pretty_print()
 
     def _calculate_statistics(self):
@@ -392,7 +387,7 @@ class Minimizer:
 
     _err_nonparam = ("params must be a minimizer.Parameters() instance or"
                      " list of Parameters()")
-    _err_max_evals = ("Too many function calls (max set to %i)! Use:"
+    _err_max_evals = ("Too many function calls (max set to {:i})! Use:"
                       " minimize(func, params, ..., max_nfev=NNN)"
                       " to increase this maximum.")
 
@@ -495,7 +490,7 @@ class Minimizer:
             self.userkws = {}
         for maxnfev_alias in ('maxfev', 'maxiter'):
             if maxnfev_alias in kws:
-                warnings.warn(MAXEVAL_Warning % (maxnfev_alias, 'Minimizer'),
+                warnings.warn(maxeval_warning.format(maxnfev_alias, 'Minimizer'),
                               RuntimeWarning)
                 kws.pop(maxnfev_alias)
 
@@ -519,6 +514,7 @@ class Minimizer:
         self.residual = None
         self.reduce_fcn = reduce_fcn
         self.params = params
+        self.col_deriv = False
         self.jacfcn = None
         self.nan_policy = nan_policy
 
@@ -527,12 +523,12 @@ class Minimizer:
 
         If `max_nfev` is None, use the provided `default_value`.
 
-        >>> self.set_max_nfev(max_nfev, 1000*(result.nvarys+1))
+        >>> self.set_max_nfev(max_nfev, 2000*(result.nvarys+1))
 
         """
         if max_nfev is not None:
             self.max_nfev = max_nfev
-        elif self.max_nfev in (None, np.inf):
+        if self.max_nfev in (None, np.inf):
             self.max_nfev = default_value
 
     @property
@@ -577,15 +573,16 @@ class Minimizer:
         params.update_constraints()
 
         if self.max_nfev is None:
-            self.max_nfev = np.inf
+            self.max_nfev = 200000*(len(fvars)+1)
 
         self.result.nfev += 1
+        self.result.last_internal_values = fvars
         if self.result.nfev > self.max_nfev:
             self.result.aborted = True
-            m = "number of function evaluations > %d" % self.max_nfev
-            self.result.message = "Fit aborted: %s" % m
+            m = f"number of function evaluations > {self.max_nfev}"
+            self.result.message = f"Fit aborted: {m}"
             self.result.success = False
-            raise AbortFitException("fit aborted: too many function evaluations (%d)." % self.max_nfev)
+            raise AbortFitException(f"fit aborted: too many function evaluations {self.max_nfev}")
 
         out = self.userfcn(params, *self.userargs, **self.userkws)
 
@@ -690,11 +687,11 @@ class Minimizer:
 
 
         .. versionchanged:: 0.9.0
-            Return value changed to :class:`MinimizerResult`.
+           Return value changed to :class:`MinimizerResult`.
 
         """
-        # determine which parameters are actually variables
-        # and which are defined expressions.
+        self._abort = False
+
         self.result = MinimizerResult()
         result = self.result
         if params is not None:
@@ -784,6 +781,8 @@ class Minimizer:
                                 message="^internal gelsd")
 
         nfev = deepcopy(self.result.nfev)
+        best_vals = self.result.params.valuesdict()
+
         try:
             Hfun = ndt.Hessian(self.penalty, step=1.e-4)
             hessian_ndt = Hfun(fvars)
@@ -793,6 +792,9 @@ class Minimizer:
         finally:
             self.result.nfev = nfev
 
+        # restore original values
+        for name in self.result.var_names:
+            self.result.params[name].value = best_vals[name]
         return cov_x
 
     def _int2ext_cov_x(self, cov_int, fvars):
@@ -916,7 +918,7 @@ class Minimizer:
             Parameters to use as starting point.
         max_nfev : int or None, optional
             Maximum number of function evaluations. Defaults to
-            ``1000*(nvars+1)``, where ``nvars`` is the number of variable
+            ``2000*(nvars+1)``, where ``nvars`` is the number of variable
             parameters.
         **kws : dict, optional
             Minimizer options pass to :scipydoc:`optimize.minimize`.
@@ -929,7 +931,7 @@ class Minimizer:
 
 
         .. versionchanged:: 0.9.0
-            Return value changed to :class:`MinimizerResult`.
+           Return value changed to :class:`MinimizerResult`.
 
 
         Notes
@@ -949,12 +951,12 @@ class Minimizer:
         variables = result.init_vals
         params = result.params
 
-        self.set_max_nfev(max_nfev, 1000*(result.nvarys+1))
+        self.set_max_nfev(max_nfev, 2000*(result.nvarys+1))
         fmin_kws = dict(method=method, options={'maxiter': 2*self.max_nfev})
         fmin_kws.update(self.kws)
 
         if 'maxiter' in kws:
-            warnings.warn(MAXEVAL_Warning % ('maxiter', thisfuncname()),
+            warnings.warn(maxeval_warning.format('maxiter', thisfuncname()),
                           RuntimeWarning)
             kws.pop('maxiter')
         fmin_kws.update(kws)
@@ -965,11 +967,16 @@ class Minimizer:
                                                  'trust-krylov', 'trust-exact'):
             fmin_kws.pop('hess')
 
-        # jac supported only in some methods (and Dfun could be used...)
+        # Accept Jacobians given as Dfun argument
         if 'jac' not in fmin_kws and fmin_kws.get('Dfun', None) is not None:
+            fmin_kws['jac'] = fmin_kws.pop('Dfun')
+
+        # Wrap Jacobian function to deal with bounds
+        if 'jac' in fmin_kws:
             self.jacfcn = fmin_kws.pop('jac')
             fmin_kws['jac'] = self.__jacobian
 
+        # Ignore jac argument for methods that do not support it
         if 'jac' in fmin_kws and method not in ('CG', 'BFGS', 'Newton-CG',
                                                 'L-BFGS-B', 'TNC', 'SLSQP',
                                                 'dogleg', 'trust-ncg',
@@ -990,7 +997,7 @@ class Minimizer:
                                      'bound for all varying parameters')
 
             _bounds = [(-np.pi / 2., np.pi / 2.)] * len(variables)
-            kwargs = dict(args=(), strategy='best1bin', maxiter=None,
+            kwargs = dict(args=(), strategy='best1bin', maxiter=self.max_nfev,
                           popsize=15, tol=0.01, mutation=(0.5, 1),
                           recombination=0.7, seed=None, callback=None,
                           disp=False, polish=True, init='latinhypercube',
@@ -1027,8 +1034,7 @@ class Minimizer:
             result.residual = self.__residual(result.x)
             result.nfev -= 1
         else:
-            result.x = np.array([self.result.params[p].value
-                                 for p in self.result.var_names])
+            result.x = result.last_internal_values
             self.result.nfev -= 2
             self._abort = False
             result.residual = self.__residual(result.x)
@@ -1036,7 +1042,7 @@ class Minimizer:
 
         result._calculate_statistics()
 
-        # calculate the cov_x and estimate uncertanties/correlations
+        # calculate the cov_x and estimate uncertainties/correlations
         if (not result.aborted and self.calc_covar and HAS_NUMDIFFTOOLS and
                 len(result.residual) > len(result.var_names)):
             _covar_ndt = self._calculate_covariance_matrix(result.x)
@@ -1072,7 +1078,7 @@ class Minimizer:
             Extra keyword arguments required for user objective function.
         float_behavior : {'posterior', 'chi2'}, optional
             Specifies meaning of objective when it returns a float. Use
-            `'posterior'` if objective function returnins a log-posterior
+            `'posterior'` if objective function returns a log-posterior
             probability (default) or `'chi2'` if it returns a chi2 value.
         is_weighted : bool, optional
             If `userfcn` returns a vector of residuals then `is_weighted`
@@ -1141,7 +1147,8 @@ class Minimizer:
 
     def emcee(self, params=None, steps=1000, nwalkers=100, burn=0, thin=1,
               ntemps=1, pos=None, reuse_sampler=False, workers=1,
-              float_behavior='posterior', is_weighted=True, seed=None, progress=True):
+              float_behavior='posterior', is_weighted=True, seed=None,
+              progress=True, run_mcmc_kwargs={}):
         r"""Bayesian sampling of the posterior distribution.
 
         The method uses the ``emcee`` Markov Chain Monte Carlo package and
@@ -1230,6 +1237,9 @@ class Minimizer:
             `seed` for repeatable minimizations.
         progress : bool, optional
             Print a progress bar to the console while running.
+        run_mcmc_kwargs : dict, optional
+            Additional (optional) keyword arguments that are passed to
+            ``emcee.EnsembleSampler.run_mcmc``.
 
         Returns
         -------
@@ -1245,8 +1255,8 @@ class Minimizer:
             `lnprob` contains the log probability for each sample in
             `chain`. The sample with the highest probability corresponds
             to the maximum likelihood estimate. `acor` is an array
-            containing the autocorrelation time for each parameter if the
-            autocorrelation time can be computed from the chain. Finally,
+            containing the auto-correlation time for each parameter if the
+            auto-correlation time can be computed from the chain. Finally,
             `acceptance_fraction` (an array of the fraction of steps
             accepted for each walker).
 
@@ -1410,7 +1420,7 @@ class Minimizer:
         else:
             p0 = 1 + rng.randn(nwalkers, self.nvarys) * 1.e-4
             p0 *= var_arr
-            sampler_kwargs['pool'] = auto_pool
+            sampler_kwargs.setdefault('pool', auto_pool)
             self.sampler = emcee.EnsembleSampler(nwalkers, self.nvarys,
                                                  self._lnprob, **sampler_kwargs)
 
@@ -1433,9 +1443,12 @@ class Minimizer:
         if seed is not None:
             self.sampler.random_state = rng.get_state()
 
+        if not isinstance(run_mcmc_kwargs, dict):
+            raise ValueError('run_mcmc_kwargs should be a dict of keyword arguments')
+
         # now do a production run, sampling all the time
         try:
-            output = self.sampler.run_mcmc(p0, steps, progress=progress)
+            output = self.sampler.run_mcmc(p0, steps, progress=progress, **run_mcmc_kwargs)
             self._lastpos = output.coords
         except AbortFitException:
             result.aborted = True
@@ -1527,7 +1540,7 @@ class Minimizer:
             Parameters to use as starting point.
         max_nfev : int or None, optional
             Maximum number of function evaluations. Defaults to
-            ``1000*(nvars+1)``, where ``nvars`` is the number of variable
+            ``2000*(nvars+1)``, where ``nvars`` is the number of variable
             parameters.
         **kws : dict, optional
             Minimizer options to pass to :scipydoc:`optimize.least_squares`.
@@ -1540,14 +1553,14 @@ class Minimizer:
 
 
         .. versionchanged:: 0.9.0
-            Return value changed to :class:`MinimizerResult`.
+           Return value changed to :class:`MinimizerResult`.
 
         """
         result = self.prepare_fit(params)
         result.method = 'least_squares'
 
         replace_none = lambda x, sign: sign*np.inf if x is None else x
-        self.set_max_nfev(max_nfev, 1000*(result.nvarys+1))
+        self.set_max_nfev(max_nfev, 2000*(result.nvarys+1))
 
         start_vals, lower_bounds, upper_bounds = [], [], []
         for vname in result.var_names:
@@ -1586,15 +1599,7 @@ class Minimizer:
                     hess = (ret.jac.T * ret.jac).toarray()
                 elif isinstance(ret.jac, LinearOperator):
                     identity = np.eye(ret.jac.shape[1], dtype=ret.jac.dtype)
-                    # TODO: Remove try-except when SciPy < 1.4.0 support dropped
-                    try:
-                        # For SciPy >= 1.4.0 (with Linear Operator transpose)
-                        # https://github.com/scipy/scipy/pull/9064
-                        hess = (ret.jac.T * ret.jac) * identity
-                    except AttributeError:
-                        # For SciPy < 1.4.0 (without Linear Operator transpose)
-                        jac = ret.jac * identity
-                        hess = np.matmul(jac.T, jac)
+                    hess = (ret.jac.T * ret.jac) * identity
                 else:
                     hess = np.matmul(ret.jac.T, ret.jac)
                 result.covar = np.linalg.inv(hess)
@@ -1649,7 +1654,7 @@ class Minimizer:
 
 
         .. versionchanged:: 0.9.0
-            Return value changed to :class:`MinimizerResult`.
+           Return value changed to :class:`MinimizerResult`.
 
         """
         result = self.prepare_fit(params=params)
@@ -1664,7 +1669,7 @@ class Minimizer:
         lskws = dict(full_output=1, xtol=1.e-7, ftol=1.e-7, col_deriv=False,
                      gtol=1.e-7, maxfev=2*self.max_nfev, Dfun=None)
         if 'maxfev' in kws:
-            warnings.warn(MAXEVAL_Warning % ('maxfev', thisfuncname()),
+            warnings.warn(maxeval_warning.format('maxfev', thisfuncname()),
                           RuntimeWarning)
             kws.pop('maxfev')
 
@@ -1688,8 +1693,7 @@ class Minimizer:
         if not result.aborted:
             _best, _cov, _infodict, errmsg, ier = lsout
         else:
-            _best = np.array([self.result.params[p].value
-                              for p in self.result.var_names])
+            _best = result.last_internal_values
             _cov = None
             ier = -1
             errmsg = 'Fit aborted.'
@@ -1716,7 +1720,7 @@ class Minimizer:
         elif ier == 4:
             result.message = 'One or more variable did not affect the fit.'
         elif ier == 5:
-            result.message = self._err_max_evals % lskws['maxfev']
+            result.message = self._err_max_evals.format(lskws['maxfev'])
         else:
             result.message = 'Tolerance seems to be too small.'
 
@@ -1728,13 +1732,13 @@ class Minimizer:
             # calculate parameter uncertainties and correlations
             self._calculate_uncertainties_correlations()
         else:
-            result.message = '%s Could not estimate error-bars.' % result.message
+            result.message = f'{result.message} Could not estimate error-bars.'
 
         np.seterr(**orig_warn_settings)
 
         return result
 
-    def basinhopping(self, params=None, **kws):
+    def basinhopping(self, params=None, max_nfev=None, **kws):
         """Use the `basinhopping` algorithm to find the global minimum.
 
         This method calls :scipydoc:`optimize.basinhopping` using the
@@ -1747,6 +1751,9 @@ class Minimizer:
         params : Parameters, optional
             Contains the Parameters for the model. If None, then the
             Parameters used to initialize the Minimizer object are used.
+        max_nfev : int or None, optional
+            Maximum number of function evaluations (default is None). Defaults
+            to ``200000*(nvarys+1)``.
         **kws : dict, optional
             Minimizer options to pass to :scipydoc:`optimize.basinhopping`.
 
@@ -1762,7 +1769,7 @@ class Minimizer:
         """
         result = self.prepare_fit(params=params)
         result.method = 'basinhopping'
-
+        self.set_max_nfev(max_nfev, 200000*(result.nvarys+1))
         basinhopping_kws = dict(niter=100, T=1.0, stepsize=0.5,
                                 minimizer_kwargs={}, take_step=None,
                                 accept_test=None, callback=None, interval=50,
@@ -1785,7 +1792,7 @@ class Minimizer:
 
         result._calculate_statistics()
 
-        # calculate the cov_x and estimate uncertanties/correlations
+        # calculate the cov_x and estimate uncertainties/correlations
         if (not result.aborted and self.calc_covar and HAS_NUMDIFFTOOLS and
                 len(result.residual) > len(result.var_names)):
             _covar_ndt = self._calculate_covariance_matrix(ret.x)
@@ -1795,7 +1802,7 @@ class Minimizer:
 
         return result
 
-    def brute(self, params=None, Ns=20, keep=50, workers=1):
+    def brute(self, params=None, Ns=20, keep=50, workers=1, max_nfev=None):
         """Use the `brute` method to find the global minimum of a function.
 
         The following parameters are passed to :scipydoc:`optimize.brute`
@@ -1831,8 +1838,11 @@ class Minimizer:
             all grid points from :scipydoc:`optimize.brute` are stored as
             candidates.
         workers : int or map-like callable, optional
-            For parallel evaluation of the grid, added in SciPy v1.3 (see
-            :scipydoc:`optimize.brute` for more details).
+            For parallel evaluation of the grid (see :scipydoc:`optimize.brute`
+            for more details).
+        max_nfev : int or None, optional
+            Maximum number of function evaluations (default is None). Defaults
+            to ``200000*(nvarys+1)``.
 
         Returns
         -------
@@ -1881,14 +1891,10 @@ class Minimizer:
         """
         result = self.prepare_fit(params=params)
         result.method = 'brute'
+        self.set_max_nfev(max_nfev, 200000*(result.nvarys+1))
 
-        brute_kws = dict(full_output=1, finish=None, disp=False, Ns=Ns)
-        # keyword 'workers' is introduced in SciPy v1.3
-        # FIXME: remove this check after updating the requirement >= 1.3
-        major, minor, _micro = scipy_version.split('.', 2)
-
-        if int(major) == 1 and int(minor) >= 3:
-            brute_kws.update({'workers': workers})
+        brute_kws = dict(full_output=1, finish=None, disp=False, Ns=Ns,
+                         workers=workers)
 
         varying = np.asarray([par.vary for par in self.params.values()])
         replace_none = lambda x, sign: sign*np.inf if x is None else x
@@ -1939,10 +1945,10 @@ class Minimizer:
 
             if len(result.var_names) == 1:
                 grid_result = np.array([res for res in zip(zip(grid_points), grid_score)],
-                                       dtype=[('par', 'O'), ('score', 'float64')])
+                                       dtype=[('par', 'O'), ('score', 'float')])
             else:
                 grid_result = np.array([res for res in zip(zip(*grid_points), grid_score)],
-                                       dtype=[('par', 'O'), ('score', 'float64')])
+                                       dtype=[('par', 'O'), ('score', 'float')])
             grid_result_sorted = grid_result[grid_result.argsort(order='score')]
 
             result.candidates = []
@@ -2056,7 +2062,7 @@ class Minimizer:
 
         """
         result = self.prepare_fit(params=params)
-        self.set_max_nfev(max_nfev, 1000000*(result.nvarys+1))
+        self.set_max_nfev(max_nfev, 200000*(result.nvarys+1))
 
         ampgo_kws = dict(local='L-BFGS-B', local_opts=None, maxfunevals=None,
                          totaliter=20, maxiter=5, glbtol=1e-5, eps1=0.02,
@@ -2066,7 +2072,7 @@ class Minimizer:
         ampgo_kws.update(kws)
 
         values = result.init_vals
-        result.method = "ampgo, with {} as local solver".format(ampgo_kws['local'])
+        result.method = f"ampgo, with {ampgo_kws['local']} as local solver"
         result.call_kws = ampgo_kws
         try:
             ret = ampgo(self.penalty, values, **ampgo_kws)
@@ -2088,7 +2094,7 @@ class Minimizer:
 
         result._calculate_statistics()
 
-        # calculate the cov_x and estimate uncertanties/correlations
+        # calculate the cov_x and estimate uncertainties/correlations
         if (not result.aborted and self.calc_covar and HAS_NUMDIFFTOOLS and
                 len(result.residual) > len(result.var_names)):
             _covar_ndt = self._calculate_covariance_matrix(result.ampgo_x0)
@@ -2111,7 +2117,7 @@ class Minimizer:
             Parameters used to initialize the Minimizer object are used.
         max_nfev : int or None, optional
             Maximum number of function evaluations. Defaults to
-            ``1e6*(nvars+1)``, where ``nvars`` is the number of variable
+            ``200000*(nvars+1)``, where ``nvars`` is the number of variable
             parameters.
         **kws : dict, optional
             Minimizer options to pass to the SHGO algorithm.
@@ -2132,7 +2138,7 @@ class Minimizer:
         result = self.prepare_fit(params=params)
         result.method = 'shgo'
 
-        self.set_max_nfev(max_nfev, 1000000*(result.nvarys+1))
+        self.set_max_nfev(max_nfev, 200000*(result.nvarys+1))
 
         shgo_kws = dict(constraints=None, n=100, iters=1, callback=None,
                         minimizer_kwargs=None, options=None,
@@ -2155,14 +2161,14 @@ class Minimizer:
                 if attr in ['success', 'message']:
                     setattr(result, attr, value)
                 else:
-                    setattr(result, 'shgo_{}'.format(attr), value)
+                    setattr(result, f'shgo_{attr}', value)
 
             result.residual = self.__residual(result.shgo_x, False)
             result.nfev -= 1
 
         result._calculate_statistics()
 
-        # calculate the cov_x and estimate uncertanties/correlations
+        # calculate the cov_x and estimate uncertainties/correlations
         if (not result.aborted and self.calc_covar and HAS_NUMDIFFTOOLS and
                 len(result.residual) > len(result.var_names)):
             result.covar = self._calculate_covariance_matrix(result.shgo_x)
@@ -2183,7 +2189,8 @@ class Minimizer:
             Contains the Parameters for the model. If None, then the
             Parameters used to initialize the Minimizer object are used.
         max_nfev : int or None, optional
-            Maximum number of function evaluations. Defaults to 1e7.
+            Maximum number of function evaluations. Defaults to
+            ``200000*(nvars+1)``, where ``nvars`` is the number of variables.
         **kws : dict, optional
             Minimizer options to pass to the dual_annealing algorithm.
 
@@ -2202,7 +2209,7 @@ class Minimizer:
         """
         result = self.prepare_fit(params=params)
         result.method = 'dual_annealing'
-        self.set_max_nfev(max_nfev, 1.e7)
+        self.set_max_nfev(max_nfev, 200000*(result.nvarys+1))
 
         da_kws = dict(maxiter=1000, local_search_options={},
                       initial_temp=5230.0, restart_temp_ratio=2e-05,
@@ -2231,14 +2238,14 @@ class Minimizer:
                 if attr in ['success', 'message']:
                     setattr(result, attr, value)
                 else:
-                    setattr(result, 'da_{}'.format(attr), value)
+                    setattr(result, f'da_{attr}', value)
 
             result.residual = self.__residual(result.da_x, False)
             result.nfev -= 1
 
         result._calculate_statistics()
 
-        # calculate the cov_x and estimate uncertanties/correlations
+        # calculate the cov_x and estimate uncertainties/correlations
         if (not result.aborted and self.calc_covar and HAS_NUMDIFFTOOLS and
                 len(result.residual) > len(result.var_names)):
             result.covar = self._calculate_covariance_matrix(result.da_x)
@@ -2306,14 +2313,14 @@ class Minimizer:
 
 
         .. versionchanged:: 0.9.0
-            Return value changed to :class:`MinimizerResult`.
+           Return value changed to :class:`MinimizerResult`.
 
         """
         kwargs = {'params': params}
         kwargs.update(self.kws)
         for maxnfev_alias in ('maxfev', 'maxiter'):
             if maxnfev_alias in kws:
-                warnings.warn(MAXEVAL_Warning % (maxnfev_alias, thisfuncname()),
+                warnings.warn(maxeval_warning.format(maxnfev_alias, thisfuncname()),
                               RuntimeWarning)
                 kws.pop(maxnfev_alias)
 
@@ -2360,8 +2367,8 @@ def _make_random_gen(seed):
         return np.random.RandomState(seed)
     if isinstance(seed, np.random.RandomState):
         return seed
-    raise ValueError('%r cannot be used to seed a numpy.random.RandomState'
-                     ' instance' % seed)
+    raise ValueError(f'{seed:r} cannot be used to seed a numpy.random.RandomState'
+                     ' instance')
 
 
 def _nan_policy(arr, nan_policy='raise', handle_inf=True):
@@ -2436,8 +2443,8 @@ def minimize(fcn, params, method='leastsq', args=None, kws=None, iter_cb=None,
     """Perform the minimization of the objective function.
 
     The minimize function takes an objective function to be minimized,
-    a dictionary (:class:`~lmfit.parameter.Parameters` ; Parameters) containing the
-    model parameters, and several optional arguments including the fitting
+    a dictionary (:class:`~lmfit.parameter.Parameters` ; Parameters) containing
+    the model parameters, and several optional arguments including the fitting
     method.
 
     Parameters
@@ -2535,7 +2542,7 @@ def minimize(fcn, params, method='leastsq', args=None, kws=None, iter_cb=None,
 
 
     .. versionchanged:: 0.9.0
-        Return value changed to :class:`MinimizerResult`.
+       Return value changed to :class:`MinimizerResult`.
 
 
     Notes

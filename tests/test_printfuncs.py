@@ -4,7 +4,7 @@ import pytest
 
 import lmfit
 from lmfit import (Minimizer, Parameters, ci_report, conf_interval, fit_report,
-                   report_ci, report_errors, report_fit)
+                   report_ci, report_fit)
 from lmfit.lineshapes import gaussian
 from lmfit.models import GaussianModel
 from lmfit.printfuncs import alphanumeric_sort, getfloat_attr, gformat
@@ -158,7 +158,7 @@ def test_fitreports_init_values(fitresult):
     indx_amplitude = [i for i, val in enumerate(report_split) if
                       'amplitude:' in val][0]
     for indx, init_val in zip([indx_center, indx_amplitude], [5, 50]):
-        assert '(init = {})'.format(init_val) in report_split[indx]
+        assert f'(init = {init_val})' in report_split[indx]
 
 
 def test_fitreports_min_correl(fitresult):
@@ -220,12 +220,6 @@ def test_report_fit(fitresult, capsys):
     captured = capsys.readouterr()
     for header in report_headers:
         assert header in captured.out
-
-
-def test_report_errors_deprecated(fitresult):
-    """Verify that a FutureWarning is shown when calling report_errors."""
-    with pytest.warns(FutureWarning):
-        report_errors(params=fitresult.params)
 
 
 def test_report_leastsq_no_errorbars(fitresult):

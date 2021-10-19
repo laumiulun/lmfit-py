@@ -8,6 +8,7 @@ import pytest
 from scipy.optimize import fsolve
 
 from lmfit import lineshapes, models
+from lmfit.models import GaussianModel
 
 
 def check_height_fwhm(x, y, lineshape, model):
@@ -287,10 +288,12 @@ def test_guess_from_peak2d():
         assert np.abs((guess_increasing_x[param].value - value)/value) < 0.5
 
 
-def test_DonaichModel_emits_futurewarning():
-    """Assert that using the wrong spelling emits a FutureWarning."""
-    msg = ('Please correct the name of your built-in model: DonaichModel --> '
-           'DoniachModel. The incorrect spelling will be removed in a later '
-           'release.')
-    with pytest.warns(FutureWarning, match=msg):
-        models.DonaichModel()
+def test_guess_requires_x():
+    """Regression test for GH #747."""
+    x = np.arange(100)
+    y = np.exp(-(x-50)**2/(2*10**2))
+
+    mod = GaussianModel()
+    msg = r"guess\(\) missing 1 required positional argument: 'x'"
+    with pytest.raises(TypeError, match=msg):
+        mod.guess(y)

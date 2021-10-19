@@ -2,8 +2,6 @@
 
 from setuptools import setup
 
-import versioneer
-
 long_desc = """A library for least-squares minimization and data fitting in
 Python.  Built on top of scipy.optimize, lmfit provides a Parameter object
 which can be set as fixed or free, can have upper and/or lower bounds, or
@@ -23,17 +21,19 @@ estimating Parameter uncertainties from the covariance matrix is
 questionable. """
 
 setup(name='lmfit',
-      version=versioneer.get_version(),
-      cmdclass=versioneer.get_cmdclass(),
+      use_scm_version={
+          'write_to': 'lmfit/version.py',
+          'version_scheme': 'post-release'},
       author='LMFit Development Team',
       author_email='matt.newville@gmail.com',
       url='https://lmfit.github.io/lmfit-py/',
       download_url='https://lmfit.github.io//lmfit-py/',
-      install_requires=['asteval>=0.9.16',
-                        'numpy>=1.16',
-                        'scipy>=1.2',
+      setup_requires=['setuptools_scm'],
+      install_requires=['asteval>=0.9.22',
+                        'numpy>=1.18',
+                        'scipy>=1.4',
                         'uncertainties>=3.0.1'],
-      python_requires='>=3.5',
+      python_requires='>=3.6',
       license='BSD-3',
       description="Least-Squares Minimization with Bounds and Constraints",
       long_description=long_desc,
@@ -42,10 +42,11 @@ setup(name='lmfit',
                    'Intended Audience :: Science/Research',
                    'License :: OSI Approved :: BSD License',
                    'Operating System :: OS Independent',
-                   'Programming Language :: Python :: 3.5',
                    'Programming Language :: Python :: 3.6',
                    'Programming Language :: Python :: 3.7',
                    'Programming Language :: Python :: 3.8',
+                   'Programming Language :: Python :: 3.9',
+                   'Programming Language :: Python :: 3.10',
                    'Topic :: Scientific/Engineering',
                    ],
       keywords='curve-fitting, least-squares minimization',

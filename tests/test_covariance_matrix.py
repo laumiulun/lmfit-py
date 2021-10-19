@@ -7,7 +7,7 @@ import pytest
 
 from lmfit import Parameters, minimize
 from lmfit.lineshapes import exponential
-from lmfit.models import ExponentialModel, VoigtModel
+from lmfit.models import ExponentialModel, LinearModel, VoigtModel
 
 
 def check(para, real_val, sig=3):
@@ -131,7 +131,7 @@ def test_numdifftools_no_bounds(fit_method):
     assert_allclose(vals_ndt, vals, rtol=0.1)
     assert_allclose(result_ndt.chisqr, result.chisqr, rtol=1e-5)
 
-    # assert that parameter uncertaintes from leastsq and calculated from
+    # assert that parameter uncertainties from leastsq and calculated from
     # the covariance matrix using numdifftools are very similar
     stderr = [result.params[p].stderr for p in result.params.valuesdict()]
     stderr_ndt = [result_ndt.params[p].stderr for p in result_ndt.params.valuesdict()]
@@ -154,8 +154,6 @@ def test_numdifftools_no_bounds(fit_method):
                                         'shgo', 'dual_annealing'])
 def test_numdifftools_with_bounds(fit_method):
     pytest.importorskip("numdifftools")
-    if fit_method in ['shgo', 'dual_annealing']:
-        pytest.importorskip("scipy", minversion="1.2")
 
     # load data to be fitted
     data = np.loadtxt(os.path.join(os.path.dirname(__file__), '..', 'examples',
@@ -181,7 +179,7 @@ def test_numdifftools_with_bounds(fit_method):
     assert_allclose(vals_ndt, vals, rtol=0.1)
     assert_allclose(result_ndt.chisqr, result.chisqr, rtol=1e-5)
 
-    # assert that parameter uncertaintes from leastsq and calculated from
+    # assert that parameter uncertainties from leastsq and calculated from
     # the covariance matrix using numdifftools are very similar
     stderr = [result.params[p].stderr for p in result.params.valuesdict()]
     stderr_ndt = [result_ndt.params[p].stderr for p in result_ndt.params.valuesdict()]
@@ -225,3 +223,20 @@ def test_numdifftools_calc_covar_false():
 
     assert result_ndt.covar is None
     assert result_ndt.errorbars is False
+
+
+def test_final_parameter_values():
+    model = LinearModel()
+    params = model.make_params()
+    params['intercept'].set(value=-1, min=-20, max=0)
+    params['slope'].set(value=1, min=-100, max=400)
+
+    np.random.seed(78281)
+    x = np.linspace(0, 9, 10)
+    y = x * 1.34 - 4.5 + np.random.normal(scale=0.05, size=x.size)
+
+    result = model.fit(y, x=x, method='nelder', params=params)
+
+    assert_almost_equal(result.chisqr, 0.014625543, decimal=6)
+    assert_almost_equal(result.params['intercept'].value, -4.511087126, decimal=6)
+    assert_almost_equal(result.params['slope'].value, 1.339685514, decimal=6)
